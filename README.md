@@ -1,0 +1,86 @@
+# xyao-root-flow
+
+本项目是针对 **HUAWEI MatePad Pro 11 英寸 2024（XYAO-W00）** 的 GhostLock（CVE-2026-43499）移植工程，用于在 Windows 上通过 USB 调试给自己的平板获取临时 root（`uid=0`）权限与临时 root 命令行。
+
+> **⚠ 适用边界**
+> - **仅限已验证环境**：只对 **XYAO-W00 / HarmonyOS 4.2.0.251 / 内核 5.10.43** 验证过；其他机型或系统版本地址完全不同，**不能使用**。
+> - **非永久 / 非一键**：不是「一键永久 root」，存在随机失败概率，且重启后所有效果全部清空。
+> - **合法授权**：仅限用于你本人合法拥有的设备测试，操作与系统风险由使用者自行承担。
+
+## 准备条件
+
+- **电脑端**：Windows 系统 + **PowerShell 7**（`pwsh`）+ `adb` 工具（已加入系统 `PATH` 环境变量）。
+- **设备端**：USB 数据线连接电脑；平板已开启「开发者选项 → USB 调试」并在弹窗中点击「始终允许」。
+
+## 你能拿到什么
+
+- **PoC #1（权限自检）**：运行 `pwsh -File .\scripts\poc-check.ps1`，走完 8 步后输出 `XYAO_POC_CHECK: PASS (uid=0 euid=0)`（表示拿到 `uid=0`、完整 `capabilities`（Linux 细分特权）且能写入 root 专属文件），然后自动退出。
+- **PoC #2（临时 root 命令行）**：运行 `pwsh -File .\scripts\poc-shell.ps1`，成功后会启动一个 `daemon`（后台常驻服务进程）并输出 `[persist] daemon pid N`，接着用 `.\scripts\poc-shell-client.ps1` 连接即可拿到 root shell。
+
+## 逐步操作指南
+
+在工作区根目录打开 PowerShell 7，按下面步骤直接复制命令执行（设备默认用 `$env:ANDROID_SERIAL` 环境变量或脚本的 `-Serial` 参数指定；都不设时 adb 自动选唯一的设备）：
+
+### 第 1 步：确认设备连接与本地文件（可选校验）
+
+```powershell
+adb devices -l
+python .\scripts\verify_assets.py
+```
+
+- **预期输出**：`adb devices -l` 中出现你的设备序列号及 `device` 字样；`verify_assets.py` 末尾输出 `RESULT: ALL OK`。
+- `bin\xyaw00-poc-check` 与 `bin\xyaw00-poc-shell` 为同一编译产物。
+
+### 第 2 步：运行提权（二选一）
+
+**选项 A：只验证能否成功提权（PoC #1）**
+```powershell
+pwsh -File .\scripts\poc-check.ps1
+```
+- **成功表现**：依次打印 `[XYAO-PROGRESS] (1/8)` 到 `(8/8)`，最后出现 `XYAO_POC_CHECK: PASS (uid=0 euid=0)` 与 `[+] PASS  -- log: ...`。
+
+**选项 B：验证后直接获取可交互 root shell（PoC #2）**
+```powershell
+pwsh -File .\scripts\poc-shell.ps1
+```
+- **成功表现**：先看到 `XYAO_POC_CHECK: PASS (uid=0 euid=0)`，紧接着出现 `[persist] daemon pid <数字>`（例如 `5757`）。
+
+### 第 3 步：连入 root shell（仅选项 B 需要）
+
+```powershell
+pwsh -File .\scripts\poc-shell-client.ps1 -Cmd 'id'   # 执行单条命令验证身份
+pwsh -File .\scripts\poc-shell-client.ps1             # 进入交互式 root shell
+```
+- **成功表现**：`-Cmd 'id'` 返回 `uid=0(root) gid=0(root) ...`；交互模式进入后直接拥有 root 命令行。
+
+## 失败了怎么办？
+
+由于内核竞态存在随机性，并非每次都能一次成功，通常 **大概 3–5 次重启能成一次**。如果脚本未输出成功标志：
+1. 在电脑运行 `adb devices -l` 检查设备是否还在线。
+2. **如果还有设备**：说明还没真正破坏内核状态，可在**同一次开机内**直接再跑一遍命令。
+3. **如果列表空了（设备掉线或屏幕卡死）**：手动重启平板（若卡死可长按「音量下 + 电源键」强制重启），等完全进入桌面后再重新连线执行。
+
+## 成功之后要注意什么
+
+- **同一开机周期内严禁再跑**：一旦成功拿到过权限，在**这一次开机内不要再次运行** `poc-check.ps1` 或 `poc-shell.ps1`，否则必定死机。
+- **重启即恢复原状**：后台 `daemon` 仅存活到关机或重启；平板重启后所有权限与系统文件改动全部失效，下次需要时请重新执行流程。
+
+## 安全风险说明
+
+- **内核写通道默认会收尾**：流程中途 `/proc/sys/vm/user_reserve_kbytes` 等会短暂变成 `0666`（任何本地进程可写）→ PoC 第 8 步默认 `cleanup_leak()` 把 mode 等还原（0644），user/admin 两个表恢复原值；只剩 tcp_mem 的 data 指针没还原完（0644 可读，只读泄漏）。`-KeepLeak` / `XYAO_KEEP_LEAK=1` 可跳过清理（调试用，会把旧状态保留到重启）。
+- **SELinux 仅内存绕过**：`SELinux`（Android 系统级强制访问控制机制）只是在内存中被替换成全放行副本，用 `getenforce` 查看仍会显示 `Enforcing`。完成调试后建议重启设备以消除暴露面，所有风险自担。
+
+## 深入了解与工作区目录
+
+| 路径 | 说明 |
+|---|---|
+| [docs/XYAO-W00-ROOT-FLOW.md](docs/XYAO-W00-ROOT-FLOW.md) | **技术主文档**：完整讲解漏洞原理、偏移推导、8 步流程与残留风险。 |
+| [docs/VERIFY.md](docs/VERIFY.md) | **复核清单**：每条技术结论与二进制数据的独立验证命令和证据对照。 |
+| `scripts/`、`bin/`、`src/` | PowerShell 7 运行脚本、已编译的两个 PoC 二进制及适配源码。 |
+| `assets/boot251/`、`assets/upstream/` | 实机导出的 4.2.0.251 内核镜像/符号，以及 Linux 5.10.43 上游参考源码。 |
+
+## 致谢
+
+**致谢**：
+- @natsuu233 — [GhostLock / GhostLock-BRE](https://github.com/natsuu233/GhostLock-BRE)（上游原始工程）
+- [Misaka-Zhao/CVE-2026-43499-ALN](https://github.com/Misaka-Zhao/CVE-2026-43499-ALN)（同 SoC 参考）

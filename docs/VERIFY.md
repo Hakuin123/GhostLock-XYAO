@@ -1,0 +1,104 @@
+# 复核清单（VERIFY）
+
+每条主文档的结论 → 怎么自己核验。能自动的都在 `scripts/verify_assets.py`。
+（在 `xyao-root-flow` 目录，PowerShell 7）
+
+## A. 一键自动复核（资产/符号/对比）
+
+    python .\scripts\verify_assets.py
+
+预期最后一行 `RESULT: ALL OK`。它检查：
+
+1. `assets/boot251/` 4 个文件（boot.img/Image.raw/vmlinux.elf/symbols.kallsyms）的 SHA256 是否等于脚本里的期望值（全部 OK）。
+2. boot.img header：magic `ANDROID!`，page_size 0x800，header_version 2，kernel_size 26027201。
+3. `symbols.kallsyms` 220291 条 / 220114 个不同名字（脚本输出：`symbol lines: 220291 unique names: 220114`）；关键符号地址（_text/_etext/init_task/init_cred/
+   rt_mutex_adjust_prio_chain/rt_mutex_adjust_pi/init_thread_union/selinux_state）与 §4.4 表一致；
+   还断言 18 段差异恰好属于三类：日期 26B + GNU build-id 20B + 3×cpio mtime 7B。
+4. 与 104.2.0.248 的 `Image.raw` 比：`diff_ranges=18 diff_bytes=67 first=0x2bdb569`
+   （需要旧工作区的那个文件还在；不在时 skip）。→ §4.4 「同一份内核」的硬证据。
+
+**本次实际输出（要点摘要）**（2026-12-20）：
+
+    == 1) sha256 ==  OK x4
+    == 2) boot header == OK
+    == 3) 关键符号 == symbol lines: 220291 unique names: 220114, 8 个全 OK
+    == 4) 251 vs 248 Image.raw == len=56123400 diff_ranges=18 diff_bytes=67 first=0x2bdb569
+    category check (dates 26B + build-id 20B + 3x cpio mtime 7B): OK
+    RESULT: ALL OK
+
+## B. 成功判据（怎么知道成功了）
+
+- PoC #1：输出里 8 条 `[XYAO-PROGRESS] (1/8)…(8/8)`，然后 `XYAO_POC_CHECK: PASS (uid=0 euid=0)`；
+  `[check]` 行应是 uid=0、`CapPrm/CapEff/CapBnd=000001ffffffffff`、proof 文件 uid=0 gid=0 mode=0600。
+- PoC #2：先 PASS，再 `[persist] daemon pid N`；`--client -c 'id'` 得 `uid=0(root) … context=u:r:shell:s0`。
+- 成功时的完整输出只在本地留档（不入库）。
+
+## C. 手工可验的点
+
+### C1. boot header 与 Image 解压（§4.2/4.3）
+
+    python -c "import struct; b=open('assets/boot251/boot.img','rb').read(); print(b[:8], struct.unpack_from('<10I',b,8))"
+
+（`Image` 是中间产物、未保留；可由 boot.img 的 0x800 偏移起再 lz4 解出。）
+`Image`（26027201 B）是 lz4 legacy 分块（magic 0x184c2102；7 块 = 6×8388608 + 1×5791752，末尾 u32 56123400）→ `Image.raw` 56123400 B。
+`Image.raw` 头部（arm64 Image）：`text_offset=0, image_size=0x3af0000, flags=0xa, magic 'ARMd'@0x38`。
+Image.raw 里 Linux version 串在 file offset `0x2bdb569` 附近（date 串就是这个字节：见 §4.4）。
+
+### C2. KASLR 的 0x80000（§4.5）
+
+静态：`assets/upstream/` 的 v5.10.43 源码
+
+    Select-String -Path .\assets\upstream\arm64_head_5.10.43.S -Pattern 'MIN_KIMG_ALIGN'
+    # → "and x23, x23, MIN_KIMG_ALIGN - 1"  (line 109) ; 还有 orr x23,x23,x0 (L460)
+
+    Select-String -Path .\assets\upstream\arm64_boot_5.10.43.h -Pattern 'MIN_KIMG_ALIGN'
+    # → #define MIN_KIMG_ALIGN  SZ_2M
+
+    Select-String -Path .\assets\upstream\arm64_kaslr_5.10.43.c -Pattern 'offset = BIT|mask ='
+    # → mask 是 2MiB 对齐；offset = BIT(VA_BITS_MIN - 3) + (seed & mask)
+
+动态：旧工作区 `xyaw00-port/HANDOFF.md` 里记录了多次实机现象——
+早期 `READ_LINK=...134f3838`（未加 0x80000）读到非 swapper 的垃圾；加了 +0x80000 才读到
+`swapper/`（data[99]）、init_cred（data[96]/[97]）。这些是被实验证明过的。
+
+**诚实标注**：`x23 的物理 misalignment 恒为 0x80000` 这一点，是从「每次成功都要 +0x80000」+
+head.S 公式推出来的（自洽，且每次 boot 都一致）；不是在真实内核里直接打印过 x23。
+
+### C3. 残留通道 与 cleanup（§10）
+
+POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 `-KeepLeak` 跳过）。
+默认清理之后，成功状态下用 adb shell 应该看到：
+
+    adb shell 'ls -l /proc/sys/vm/user_reserve_kbytes /proc/sys/vm/admin_reserve_kbytes /proc/sys/net/ipv4/tcp_mem'
+    # → 三个都是 -rw-r--r--（0644）
+    adb shell 'cat /proc/sys/vm/user_reserve_kbytes; cat /proc/sys/vm/admin_reserve_kbytes'
+    # → 131072 / 8192（原值）
+    adb shell 'cat /proc/sys/net/ipv4/tcp_mem'
+    # → 仍显示几个数（含一个内核指针）—— tcp_mem.data 没还原完，是唯一残留的只读泄漏
+
+带 `XYAO_KEEP_LEAK=1`（或 `-KeepLeak`）跳过 cleanup 时是旧状态：user/admin 仍 0666 → 任意本地进程可写内核。
+（那种状态下实测过：`ls -l` 为 -rw-rw-rw-；`cat tcp_mem` 吐出很长一串数字；`cat user_reserve_kbytes` 是一个内核指针样的值。）
+
+**cleanup 是新加的代码，尚未在设备上成功跑过一次（要有一次成功 boot 才能验）。**
+
+### C4. 实机验证（PoC #1 ✅ / PoC #2 ✅）
+
+- **PoC #1**：8/8 → `uid=0`、`CapPrm/CapEff/CapBnd = 000001ffffffffff`、proof file uid=0 gid=0 mode=0600 size=28 → PASS。
+  
+- **PoC #2**：`poc-shell.ps1` → PASS → `[persist] daemon pid 5757` → `--client -c 'id'` → `uid=0(root) ... context=u:r:shell:s0`；
+  `ps` 见 `5757 root xyaw00-poc-shell`。sh -i 的 `can't find tty fd` 警告无害。
+
+## D. 哪些是推断/假设
+
+- **H1（do_notify_resume 踩 waiter）**：是子代理根据反汇编提出的机制，符合现象但**没有**直接抓到。
+  主文档已标 "H1 假设"。
+- 「~25%」是经验数字，不是精确统计。
+- 只来自旧 HANDOFF / 现场叙述、工作区内没有可复算日志的：残留 sysctl 0666 的观察（C3 文字）、两次早期成功的 slide。
+- 「.251 未修 CVE」= 由「.251 == .248，且 .248 的 remove_waiter 反汇编是 current 版」推得（§3）。
+
+## E. 怎么重跑（最简）
+
+    重启设备（每个 boot 只能一次）
+    pwsh -File .\scripts\poc-check.ps1
+
+脚本会 push / 取 slide / 跑 XYAO_POC_CHECK=1 → 打印 `PASS` 并把日志存到 `logs/`。
