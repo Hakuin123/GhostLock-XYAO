@@ -11,6 +11,7 @@ $sysroot = Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\sysroot'
 if (-not (Test-Path -LiteralPath $clang)) { throw "clang++ not found: $clang" }
 $names = @('main.cpp','tools.cpp','init_addrs.cpp','signal/setup_sig.cpp','signal/sig_handler.cpp','prim/prim.cpp','prim/misc.cpp','prim2/prim2.cpp','selinux/selinux.cpp','selinux/misc.cpp','selinux/shell.cpp','kaslr/leak_slide.cpp','kaslr/strategy.cpp','kaslr/parse_samples.cpp','kaslr/slide_from_samples.cpp')
 $names += 'poc/pocmodes.cpp'
+$names += 'mgr/rootmgr.cpp'
 $sources = $names | ForEach-Object { Join-Path $root ('src\' + $_) }
 $outDir = Join-Path $root 'bin'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null

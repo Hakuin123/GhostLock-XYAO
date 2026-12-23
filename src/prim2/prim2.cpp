@@ -136,6 +136,11 @@ Prim2::~Prim2() {
     close(fd_admin);
 }
 
+void Prim2::close_leak_fds() {
+    if (fd_user >= 0) { close(fd_user); fd_user = -1; }
+    if (fd_admin >= 0) { close(fd_admin); fd_admin = -1; }
+}
+
 void Prim2::check_addr(unsigned long addr) {
     if (getenv("SKIP_ADDR_GUARD")) return;
     Print print("check_addr");

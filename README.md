@@ -1,6 +1,6 @@
-# xyao-root-flow
+# GhostLock-XYAO
 
-本项目是针对 **HUAWEI MatePad Pro 11 英寸 2024（XYAO-W00）** 的 GhostLock（CVE-2026-43499）移植工程，用于在 Windows 上通过 USB 调试给自己的平板获取临时 root（`uid=0`）权限与临时 root 命令行。
+本项目是针对 **HUAWEI MatePad Pro 11 英寸 2024（XYAO-W00）** 的 GhostLock（CVE-2026-43499）移植工程，用于在 Windows 上通过 USB 调试给自己的平板获取临时 root（`uid=0`）权限与临时 root 命令行，以及可选的 root 权限管理器。
 
 > **⚠ 适用边界**
 > - **仅限已验证环境**：只对 **XYAO-W00 / HarmonyOS 4.2.0.251 / 内核 5.10.43** 验证过；其他机型或系统版本地址完全不同，**不能使用**。
@@ -9,13 +9,14 @@
 
 ## 准备条件
 
-- **电脑端**：Windows 系统 + **PowerShell 7**（`pwsh`）+ `adb` 工具（已加入系统 `PATH` 环境变量）。
+- **电脑端**：Windows 系统 + **PowerShell 7**（`pwsh`）+ **Python 3**（`python`）+ `adb` 工具（均已加入系统 `PATH` 环境变量）。
 - **设备端**：USB 数据线连接电脑；平板已开启「开发者选项 → USB 调试」并在弹窗中点击「始终允许」。
 
 ## 你能拿到什么
 
 - **PoC #1（权限自检）**：运行 `pwsh -File .\scripts\poc-check.ps1`，走完 8 步后输出 `XYAO_POC_CHECK: PASS (uid=0 euid=0)`（表示拿到 `uid=0`、完整 `capabilities`（Linux 细分特权）且能写入 root 专属文件），然后自动退出。
 - **PoC #2（临时 root 命令行）**：运行 `pwsh -File .\scripts\poc-shell.ps1`，成功后会启动一个 `daemon`（后台常驻服务进程）并输出 `[persist] daemon pid N`，接着用 `.\scripts\poc-shell-client.ps1` 连接即可拿到 root shell。
+ - **（可选）root 权限管理器（BakaSU late-load）**：运行 `pwsh -File .\scripts\root-mgr.ps1`，在本次 boot 内加载 BakaSU LKM、启动 ksud、安装 Manager，并让普通 adb shell 可直接调用 `/system/bin/su`。
 
 ## 逐步操作指南
 
@@ -31,7 +32,7 @@ python .\scripts\verify_assets.py
 - **预期输出**：`adb devices -l` 中出现你的设备序列号及 `device` 字样；`verify_assets.py` 末尾输出 `RESULT: ALL OK`。
 - `bin\xyaw00-poc-check` 与 `bin\xyaw00-poc-shell` 为同一编译产物。
 
-### 第 2 步：运行提权（二选一）
+### 第 2 步：运行提权
 
 **选项 A：只验证能否成功提权（PoC #1）**
 ```powershell
@@ -44,6 +45,10 @@ pwsh -File .\scripts\poc-check.ps1
 pwsh -File .\scripts\poc-shell.ps1
 ```
 - **成功表现**：先看到 `XYAO_POC_CHECK: PASS (uid=0 euid=0)`，紧接着出现 `[persist] daemon pid <数字>`（例如 `5757`）。
+
+**选项 C（可选）：接入 BakaSU late-load root 权限管理器**
+- **成功表现**：`XYAO_ROOT_MGR: READY` → `XYAO_POC_CHECK: PASS` → `[persist] daemon pid N` → `XYAO_ROOT_MGR_VERIFY: PASS (...)`；成功后可用 `pwsh -NoProfile -File .\scripts\verify-root-mgr.ps1` 与 `adb shell '/system/bin/su -c id'` 复核。
+- 该模式在 exploit 第 8 步（默认 cleanup 之前）加载经 XYAO HKIP 适配的 BakaSU LKM、运行 `late-load` 并经本 boot 临时 overlay 提供 `/system/bin/su`（仅本 boot 有效、非开机自启）；选型、完整流程、HKIP 适配与实机回归详见 [docs/BAKASU-ADAPT.md](docs/BAKASU-ADAPT.md)。
 
 ### 第 3 步：连入 root shell（仅选项 B 需要）
 
@@ -63,6 +68,7 @@ pwsh -File .\scripts\poc-shell-client.ps1             # 进入交互式 root she
 ## 成功之后要注意什么
 
 - **同一开机周期内严禁再跑**：一旦成功拿到过权限，在**这一次开机内不要再次运行** `poc-check.ps1` 或 `poc-shell.ps1`，否则必定死机。
+ - `root-mgr.ps1` 已把最近消费过 exploit 的 boot_id 写到 `logs/root-mgr-last-boot.txt`，同一 boot 再跑会在触发前被拒绝。
 - **重启即恢复原状**：后台 `daemon` 仅存活到关机或重启；平板重启后所有权限与系统文件改动全部失效，下次需要时请重新执行流程。
 
 ## 安全风险说明
@@ -76,11 +82,15 @@ pwsh -File .\scripts\poc-shell-client.ps1             # 进入交互式 root she
 |---|---|
 | [docs/XYAO-W00-ROOT-FLOW.md](docs/XYAO-W00-ROOT-FLOW.md) | **技术主文档**：完整讲解漏洞原理、偏移推导、8 步流程与残留风险。 |
 | [docs/VERIFY.md](docs/VERIFY.md) | **复核清单**：每条技术结论与二进制数据的独立验证命令和证据对照。 |
-| `scripts/`、`bin/`、`src/` | PowerShell 7 运行脚本、已编译的两个 PoC 二进制及适配源码。 |
+| [docs/BAKASU-ADAPT.md](docs/BAKASU-ADAPT.md) | **root 管理器与 HKIP 适配**：BakaSU late-load 的选型、运行流程、HKIP 补丁与持久化边界。 |
+| `scripts/`、`bin/`、`src/` | PowerShell 7 运行脚本、PoC 与 root 管理器二进制及适配源码。 |
 | `assets/boot251/`、`assets/upstream/` | 实机导出的 4.2.0.251 内核镜像/符号，以及 Linux 5.10.43 上游参考源码。 |
+| `assets/bakasu/` | BakaSU Manager APK、`libksud.so`、XYAO 适配 ko、`su` shim、许可证与 `manifest.json`。 |
 
 ## 致谢
 
 **致谢**：
 - @natsuu233 — [GhostLock / GhostLock-BRE](https://github.com/natsuu233/GhostLock-BRE)（上游原始工程）
 - [Misaka-Zhao/CVE-2026-43499-ALN](https://github.com/Misaka-Zhao/CVE-2026-43499-ALN)（同 SoC 参考）
+- [tiann/KernelSU](https://github.com/tiann/KernelSU)（KernelSU 内核模块与管理框架）
+- [Baka-SU/BakaSU](https://github.com/Baka-SU/BakaSU)（BakaSU 管理器、libksud 与适配源码）

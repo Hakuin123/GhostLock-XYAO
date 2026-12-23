@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "note": "XYAO-W00 BakaSU late-load 运行时资产的 SHA-256；scripts/verify_assets.py 与 scripts/root-mgr.ps1 共用这一份清单。",
+  "files": {
+    "BakaSU.apk": "18dc5f6b09e90c44a3fbba9a194b06dc62edf180cae7931f042f3f121c483b74",
+    "libksud.so": "df44c8b1d06a11c394b72b65bc292c40616abcfec4f00a08e7f8f46b98c5bf58",
+    "bakasu-custom.ko": "d243b9c3539ddf4c7d8138a0bb67a505ec9d6fdfb8bd00c3da2f4dbe5b66c321",
+    "su": "b8130059c9347a79c94fca8e0483b976b9704014a0aae714bb424bc9fba1b772"
+  }
+}
