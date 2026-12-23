@@ -126,7 +126,9 @@ void xyao_start_daemon_then_exit() {
 
 int xyao_verify_main() {
     int rc = xyao_check_permissions();
-    if (rc == 0 && getenv("XYAO_POC_SHELL")) xyao_start_daemon_then_exit();
+    if (getenv("XYAO_ROOT_MGR_SETUP_FAILED"))
+        printf("XYAO_ROOT_MGR: SETUP FAILED (root shell remains available)\n");
+    if (rc == 0 && (getenv("XYAO_POC_SHELL") || getenv("XYAO_ROOT_MGR"))) xyao_start_daemon_then_exit();
     return rc;
 }
 

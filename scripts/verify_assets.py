@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""复核 assets/boot251 的哈希 / boot header / 关键符号。
-用法: python scripts/verify_assets.py   (在 xyao-root-flow 任意目录跑均可)
+"""复核 assets/boot251 的哈希 / boot header / 关键符号及 BakaSU 资产。
+用法: python scripts/verify_assets.py [--assets-only]   (在工作目录跑即可)
 """
-import hashlib, struct, sys
+import hashlib, json, struct, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,7 +23,83 @@ SYMS = {
     "init_thread_union": "ffffffc012f64000", "selinux_state": "ffffffc013731c68",
 }
 
+BAKASU_DIR = ROOT / "assets" / "bakasu"
+BAKASU_MANIFEST = BAKASU_DIR / "manifest.json"
+
+
+def load_bakasu_manifest():
+    """读取 assets/bakasu/manifest.json：BakaSU 运行时资产的唯一哈希来源。"""
+    data = json.loads(BAKASU_MANIFEST.read_text(encoding="utf-8"))
+    files = data.get("files")
+    if not isinstance(files, dict) or not files:
+        raise ValueError("manifest 缺少非空 files 映射")
+    return files
+
+
+def check_bakasu_hashes():
+    """按 manifest 校验 BakaSU 运行时资产，返回失败数。"""
+    try:
+        expected = load_bakasu_manifest()
+    except Exception as e:
+        print(f"FAIL 读取 BakaSU manifest: {e}")
+        return 1
+    fails = 0
+    for name, exp in expected.items():
+        p = BAKASU_DIR / name
+        if not p.is_file():
+            fails += 1; print(f"FAIL missing {name}"); continue
+        got = hashlib.sha256(p.read_bytes()).hexdigest()
+        ok = got == exp.lower()
+        fails += (not ok)
+        print(("OK  " if ok else "FAIL") + f" {name} {got[:24]}...")
+    return fails
+
+
+def elf_sections(data):
+    """最小 ELF64 小端 section 解析，仅用于核对 BakaSU KO 的 symtab/__versions。"""
+    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        raise ValueError("not ELF64 little-endian")
+    import struct as _st
+    shoff = _st.unpack_from("<Q", data, 0x28)[0]
+    shentsize = _st.unpack_from("<H", data, 0x3A)[0]
+    shnum = _st.unpack_from("<H", data, 0x3C)[0]
+    shstrndx = _st.unpack_from("<H", data, 0x3E)[0]
+    secs = []
+    for i in range(shnum):
+        off = shoff + i * shentsize
+        (name, typ, flags, addr, offset, size, link, info, align, entsize) = _st.unpack_from("<IIQQQQIIQQ", data, off)
+        secs.append(dict(name=name, sh_type=typ, sh_offset=offset, sh_size=size, sh_link=link, sh_entsize=entsize))
+    st = secs[shstrndx]
+    for s in secs:
+        raw = data[st["sh_offset"] + s["name"]:]
+        s["name_str"] = raw.split(b"\x00", 1)[0].decode("utf-8", "replace")
+    return secs
+
+def elf_undefined_symbols(data):
+    import struct as _st
+    secs = elf_sections(data)
+    byname = {s["name_str"]: s for s in secs}
+    symtab = byname[".symtab"]
+    strtab = secs[symtab["sh_link"]]
+    out = []
+    n = symtab["sh_size"] // (symtab["sh_entsize"] or 24)
+    for i in range(n):
+        off = symtab["sh_offset"] + i * (symtab["sh_entsize"] or 24)
+        st_name, st_info, st_other, st_shndx, st_value, st_size = _st.unpack_from("<IBBHQQ", data, off)
+        if st_shndx != 0 or st_name == 0:
+            continue
+        nm = data[strtab["sh_offset"] + st_name:].split(b"\x00", 1)[0].decode("utf-8", "replace")
+        if nm:
+            out.append(nm)
+    return out
+
 def main():
+    if "--assets-only" in sys.argv[1:]:
+        print("== BakaSU late-load artifacts ==")
+        fails = check_bakasu_hashes()
+        print("\nRESULT:", "ALL OK" if fails == 0 else f"{fails} FAIL(s)")
+        return 0 if fails == 0 else 1
+
     fails = 0
     print("== 1) sha256 ==")
     for name, exp in EXPECT.items():
@@ -55,6 +131,31 @@ def main():
         ok = got == exp
         fails += (not ok)
         print(("OK  " if ok else "FAIL") + f" {name} {got}")
+
+    print("== 4) BakaSU late-load artifacts ==")
+    bk = ROOT / "assets" / "bakasu"
+    fails += check_bakasu_hashes()
+    ko = (bk / "bakasu-custom.ko").read_bytes()
+    ok_vm = b"vermagic=5.10.43 SMP preempt mod_unload modversions aarch64\x00" in ko
+    ok_param = all(x in ko for x in (b"borrowed_policy\x00", b"borrowed_policy_addr\x00", b"borrowed_avc_addr\x00"))
+    print("KO vermagic / borrowed_policy module params:", "OK" if ok_vm and ok_param else "FAIL")
+    fails += (not (ok_vm and ok_param))
+    try:
+        secs = elf_sections(ko)
+        byname = {s["name_str"]: s for s in secs}
+        undef = elf_undefined_symbols(ko)
+        miss = sorted(set(undef) - set(syms))
+        noexp = [n for n in set(undef) if ("__ksymtab_" + n) not in syms and ("__ksymtab_gpl_" + n) not in syms]
+        print(f"KO undefined symbols={len(set(undef))} in XYAO kallsyms missing={len(miss)}")
+        print(f"KO __versions size={byname.get('__versions', {}).get('sh_size', -1)}; imports except ksymtab={len(noexp)} (expected 60; libksud runtime-relocation path)")
+        if miss: print("missing:", ", ".join(miss[:20]))
+        ok_elf = len(set(undef)) == 226 and not miss
+        fails += (not ok_elf); print("OK" if ok_elf else "FAIL")
+        print("key XYAO symbols: sig_enforce=", syms.get("sig_enforce"), "selinux_state=", syms.get("selinux_state"), "init_thread_union=", syms.get("init_thread_union"))
+        ok_addr = syms.get("sig_enforce") == "ffffffc01333f0e8" and syms.get("selinux_state") == "ffffffc013731c68"
+        fails += (not ok_addr); print("OK" if ok_addr else "FAIL")
+    except Exception as e:
+        fails += 1; print("FAIL ELF audit:", e)
 
     print("\nRESULT:", "ALL OK" if fails == 0 else f"{fails} FAIL(s)")
     return 0 if fails == 0 else 1

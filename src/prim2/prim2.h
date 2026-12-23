@@ -20,6 +20,8 @@ public:
     //都是运行时值，调用者需确保addr8字节对齐，否则崩溃
     void write_rt(unsigned long addr, unsigned long val, bool quiet = false);
     void cleanup_leak();//POC 收尾默认还原被改的 ctl_table（XYAO_KEEP_LEAK=1 时跳过调用）
+    // 给即将 exec 的子进程关闭继承的 sysctl 读写 fd，避免 kRW 被带出父进程。
+    void close_leak_fds();
 private:
     Prim2();
     ~Prim2();
