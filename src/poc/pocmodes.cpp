@@ -11,15 +11,39 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
+#include <time.h>
 #include "pocmodes.h"
 
 static const char XYAO_SOCK_NAME[] = "xyao-rootshell";
 extern char **environ;
 
+// 阶段时间戳：与 dmesg 类似；t = 距计时的起点（main 开始），+ = 距上一阶段的增量。
+static struct timespec g_step_t0;
+static struct timespec g_step_prev;
+static bool g_step_t0_set = false;
+static bool g_step_prev_set = false;
+
+static double xyao_seconds(const struct timespec &t) {
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+void xyao_timing_begin() {
+    clock_gettime(CLOCK_MONOTONIC, &g_step_t0);
+    g_step_t0_set = true;
+    g_step_prev_set = false;
+}
+
 void xyao_step(int i, int n, const char *name) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (!g_step_t0_set) xyao_timing_begin();
+    const double t = xyao_seconds(now) - xyao_seconds(g_step_t0);
+    const double prev = g_step_prev_set ? xyao_seconds(g_step_prev) - xyao_seconds(g_step_t0) : 0.0;
     fflush(stdout);
-    printf("\n[XYAO-PROGRESS] (%d/%d) %s\n", i, n, name);
+    printf("\n[XYAO-PROGRESS] (%d/%d) %s  [t=%.3fs, +%.3fs]\n", i, n, name, t, t - prev);
     fflush(stdout);
+    g_step_prev = now;
+    g_step_prev_set = true;
 }
 
 static int xyao_make_addr(struct sockaddr_un *su) {

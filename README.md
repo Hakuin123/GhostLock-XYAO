@@ -30,7 +30,7 @@ python .\scripts\verify_assets.py
 ```
 
 - **预期输出**：`adb devices -l` 中出现你的设备序列号及 `device` 字样；`verify_assets.py` 末尾输出 `RESULT: ALL OK`。
-- `bin\xyaw00-poc-check` 与 `bin\xyaw00-poc-shell` 为同一编译产物。
+- `bin\xyaw00-poc-check`、`bin\xyaw00-poc-shell`、`bin\xyaw00-root-mgr` 为同一编译产物，模式由 `XYAO_POC_CHECK` / `XYAO_POC_SHELL` / `XYAO_ROOT_MGR` 环境变量切换。
 
 ### 第 2 步：运行提权
 
@@ -47,6 +47,10 @@ pwsh -File .\scripts\poc-shell.ps1
 - **成功表现**：先看到 `XYAO_POC_CHECK: PASS (uid=0 euid=0)`，紧接着出现 `[persist] daemon pid <数字>`（例如 `5757`）。
 
 **选项 C（可选）：接入 BakaSU late-load root 权限管理器**
+```powershell
+pwsh -NoProfile -File .\scripts\root-mgr.ps1
+```
+> 命令行用法参见：[docs/XYAO-W00-ROOT-FLOW.md#9.4](docs/XYAO-W00-ROOT-FLOW.md#94-可选bakaSU-late-load-root-管理器)
 - **成功表现**：`XYAO_ROOT_MGR: READY` → `XYAO_POC_CHECK: PASS` → `[persist] daemon pid N` → `XYAO_ROOT_MGR_VERIFY: PASS (...)`；成功后可用 `pwsh -NoProfile -File .\scripts\verify-root-mgr.ps1` 与 `adb shell '/system/bin/su -c id'` 复核。
 - 该模式在 exploit 第 8 步（默认 cleanup 之前）加载经 XYAO HKIP 适配的 BakaSU LKM、运行 `late-load` 并经本 boot 临时 overlay 提供 `/system/bin/su`（仅本 boot 有效、非开机自启）；选型、完整流程、HKIP 适配与实机回归详见 [docs/BAKASU-ADAPT.md](docs/BAKASU-ADAPT.md)。
 
@@ -60,7 +64,7 @@ pwsh -File .\scripts\poc-shell-client.ps1             # 进入交互式 root she
 
 ## 失败了怎么办？
 
-由于内核竞态存在随机性，并非每次都能一次成功，通常 **大概 3–5 次重启能成一次**。如果脚本未输出成功标志：
+由于内核竞态存在随机性，并非每次都能一次成功。如果脚本未输出成功标志：
 1. 在电脑运行 `adb devices -l` 检查设备是否还在线。
 2. **如果还有设备**：说明还没真正破坏内核状态，可在**同一次开机内**直接再跑一遍命令。
 3. **如果列表空了（设备掉线或屏幕卡死）**：手动重启平板（若卡死可长按「音量下 + 电源键」强制重启），等完全进入桌面后再重新连线执行。
@@ -80,7 +84,7 @@ pwsh -File .\scripts\poc-shell-client.ps1             # 进入交互式 root she
 
 | 路径 | 说明 |
 |---|---|
-| [docs/XYAO-W00-ROOT-FLOW.md](docs/XYAO-W00-ROOT-FLOW.md) | **技术主文档**：完整讲解漏洞原理、偏移推导、8 步流程与残留风险。 |
+| [docs/XYAO-W00-ROOT-FLOW.md](docs/XYAO-W00-ROOT-FLOW.md) | **技术主文档**：完整讲解漏洞原理、偏移推导、8 步流程、可靠性与默认优化、命令行用法与残留风险。 |
 | [docs/VERIFY.md](docs/VERIFY.md) | **复核清单**：每条技术结论与二进制数据的独立验证命令和证据对照。 |
 | [docs/BAKASU-ADAPT.md](docs/BAKASU-ADAPT.md) | **root 管理器与 HKIP 适配**：BakaSU late-load 的选型、运行流程、HKIP 补丁与持久化边界。 |
 | `scripts/`、`bin/`、`src/` | PowerShell 7 运行脚本、PoC 与 root 管理器二进制及适配源码。 |

@@ -1,6 +1,6 @@
 # XYAO-W00 · GhostLock 移植 — 全流程文档
 
-最后更新：2026-12-20
+最后更新：2026-12-23
 设备：HUAWEI MatePad Pro 11 英寸 2024 — **XYAO-W00** — HarmonyOS 4.2.0.251 — Linux 5.10.43
 
 > 复核方法见 `docs/VERIFY.md`；源码在 `src/`；资产在 `assets/`。
@@ -11,19 +11,21 @@
 
 用 **CVE-2026-43499**（futex PI 的 `remove_waiter()` 缺陷）在 XYAO-W00 上从内核里拿到任意读写原语 →
 把 SELinux policy 换成一个「全放行」的内存副本 → 补全 cred/caps 得到 `uid=0` →
-两个 PoC：`xyaw00-poc-check`（只查验权限并退出）、`xyaw00-poc-shell`（起一个本 boot 内持久的 root shell daemon）。
+两个 PoC：`xyaw00-poc-check`（只查验权限并退出）、`xyaw00-poc-shell`（起一个本 boot 内持久的 root shell daemon）；
+另有可选的 BakaSU late-load root 管理器模式 `xyaw00-root-mgr`（§9.4，详见 [docs/BAKASU-ADAPT.md](BAKASU-ADAPT.md)）。
 
 ---
 
 ## 1. 来源与参考
 
-| 项目 / 作者                              | 用途                       | 链接                                                      |
-| ---------------------------------------- | -------------------------- | --------------------------------------------------------- |
-| GhostLock-BRE — @natsuu233               | 原始 exploit（底座）       | https://github.com/natsuu233/GhostLock-BRE                |
-| CVE-2026-43499-ALN — Misaka-Zhao         | 同 SoC 参考（Kirin 9000S） | https://github.com/Misaka-Zhao/CVE-2026-43499-ALN         |
-| GhostLock-Huawei-HWWLZ — Eknight-Eutopia | 路线参考（未实际使用）     | https://github.com/Eknight-Eutopia/GhostLock-Huawei-HWWLZ |
-| vmlinux-to-elf — marin-m                 | 符号恢复工具               | https://github.com/marin-m/vmlinux-to-elf                 |
-| Linux v5.10.43 (gregkh)                  | 上游内核参考               | https://github.com/gregkh/linux/tree/v5.10.43             |
+| 项目 / 作者                              | 用途                         | 链接                                                      |
+| ---------------------------------------- | ---------------------------- | --------------------------------------------------------- |
+| GhostLock-BRE — @natsuu233               | 原始 exploit（底座）         | https://github.com/natsuu233/GhostLock-BRE                |
+| CVE-2026-43499-ALN — Misaka-Zhao         | 同 SoC 参考（Kirin 9000S）   | https://github.com/Misaka-Zhao/CVE-2026-43499-ALN         |
+| GhostLock-Huawei-HWWLZ — Eknight-Eutopia | 路线参考（未实际使用）       | https://github.com/Eknight-Eutopia/GhostLock-Huawei-HWWLZ |
+| vmlinux-to-elf — marin-m                 | 符号恢复工具                 | https://github.com/marin-m/vmlinux-to-elf                 |
+| Linux v5.10.43 (gregkh)                  | 上游内核参考                 | https://github.com/gregkh/linux/tree/v5.10.43             |
+| BakaSU（ALN v7 + XYAO HKIP 适配）        | root 管理器（late-load）参考 | `assets/bakasu/`、[docs/BAKASU-ADAPT.md](BAKASU-ADAPT.md) |
 
 XYAO-W00 适配：Hakuin123（2026-12-20）
 
@@ -31,12 +33,12 @@ XYAO-W00 适配：Hakuin123（2026-12-20）
 
 ## 2. 设备与内核环境
 
-| 项         | 值                                                              |
-| ---------- | --------------------------------------------------------------- |
-| 型号       | XYAO-W00（MatePad Pro 11 英寸 2024）                            |
-| SoC        | Kirin 9000S（ARM64，CONFIG_ARM64_VA_BITS=39）                   |
-| 系统       | HarmonyOS 4.2.0.251                                             |
-| 内核       | 5.10.43 #1 SMP PREEMPT，BiSheng clang 15.0.4，构建于 2026-09-11 |
+| 项         | 值                                                                                                                       |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------ |
+| 型号       | XYAO-W00（MatePad Pro 11 英寸 2024）                                                                                     |
+| SoC        | Kirin 9000S（ARM64，CONFIG_ARM64_VA_BITS=39）                                                                            |
+| 系统       | HarmonyOS 4.2.0.251                                                                                                      |
+| 内核       | 5.10.43 #1 SMP PREEMPT，BiSheng clang 15.0.4，构建于 2026-09-11                                                          |
 | adb serial | 不写死：脚本默认用 `$env:ANDROID_SERIAL`（或 `-Serial`）；都不给且只有一台设备时 adb 自动选。设备内路径 /data/local/tmp/ |
 
 内核版本串（来自 `assets/boot251/Image.raw`，文件偏移 0x2bdb569 附近）：
@@ -265,31 +267,17 @@ data[71]=node0(=base+0x300)、data[72]=highbit|protectable；造 12 个 ebitmap 
 
 ---
 
-## 7. 可靠性：为什么还有 ~25% 的失败
+## 7. 可靠性与默认优化
 
-**H1 假设（目前最可信的机制）**：退出用户态的公共出口（0x1000445c）会检查 `thread_info.flags & 0x7f`；
-有 TIF 待办就 `bl do_notify_resume`（0x10009f084），它 `sub sp,#0x190` → SP = T−0x2e0
-= waiter(T−0x2f0)+0x10 → **刚好踩掉我们涂在栈上的 waiter** → 读到垃圾 → panic。
-触发源：tick（HZ=250）、IPI（第一次 sched_setattr 120→139 时 prio_changed_fair→resched_curr）、VIP vote 等。
-
-**已做的缓解（都在当前源码里，默认由 PoC 的 setenv 打开）**：
-
-| env               | 作用                                                                                                                                                                                                     |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| FAST_WAKE_LOG=1   | 三处 gate_log 改 pstr（不写文件）                                                                                                                                                                        |
-| SHIFT_ALL=80000   | 各 LINK*\* += 0x80000（不含 LINK_TEXT/LINK_TEXTOFF/LINK_LINEAR*\*；物理 misalignment，§4.5）                                                                                                             |
-| DELTA=0           | consumer 在 sched_setattr 前的 delay_us 自旋为 0（prim.cpp:361-369）                                                                                                                                     |
-| SKIP_ZERO_WRITE=1 | 跳过初始化时那次寄生写                                                                                                                                                                                   |
-| E4C_NICE0=1       | sched_setattr 的 sched_nice 用 0（不改 19）→ oldprio=newprio=120（不触发 prio_changed/重排是**推论**）；W nice0 时间片大                                                                                 |
-| NO_GATE_LOG=1     | 关掉 `sched_setattr` 返回之后那两处 gate_log 的文件 I/O（prim.cpp:235、390 改走 pstr）。注：prot=0 后仍有别的真实文件 I/O（prim2.cpp:97/102 open、173/181 pwrite、217 ifstream）——不是「之后完全无 I/O」 |
-
-**另一类失败（未消费，可同 boot 重试）**：`CMP_REQUEUE_PI 返回 1 而不是 -EDEADLK`（prim.cpp:257 → exit(1)）—— 此时**还没消费任何 SLOT**，同 boot 直接重试 OK。
-实机观察到一次：同 boot 重试后走过了 SLOT0/step1，到 step2 的 SLOT1 才挂。
-（「同 boot 只能跑一次」说的是**消费过之后**的状态。）
-
-**现状**：仍会随机挂（~25%/次）。全链成功过多次（至少 3 次：0x19b0c00000、0x2aea000000 的 uid=0 实证、
-用户用 repro_self.ps1 的一次）。**每 boot 只能跑一次**——成功后同 boot 再跑会在 SLOT0 挂（观测过）。
-好转方向（未做）：把 waiter 挪到安全栈区、深入查 TIF 触发源（ftrace/kprobe）等。
+- **H1 机制（推断）**：线程退回用户态若命中 `thread_info.flags` 待办（如 tick、IPI 抢占），`do_notify_resume`（栈帧 `T−0x2e0`）及更深调度路径会向下覆盖栈上 `T−0x2f0` 处的伪造 waiter，导致消费失败并 panic（尚无动态栈直接实抓，仍属推断）。
+- **默认优化**：
+  - **物理核分离**：consumer 固定 CPU 4、waiter 固定 CPU 8（两者为非 SMT 兄弟的不同物理核，消除同逻辑 CPU 互抢；`scripts/root-mgr.ps1` 运行前校验 `Cpus_allowed_list` 必须含 4 和 8，否则中止）。
+  - **消费窗口静默**：`Prim::consumer()` 从进入到 `sched_setattr` 返回之间不执行日志/文件 I/O，窗口外日志照常。
+  - **XYAO 模式默认参数**：`main.cpp` 自动 `setenv`（不覆盖已有值）5 个参数：`SHIFT_ALL=80000`（物理对齐偏移，§4.5）、`DELTA=0`（取消消费前自旋延迟）、`SKIP_ZERO_WRITE=1`（跳过初始化寄生写）、`E4C_NICE0=1`（nice 保持 0 以减少重排）、`NO_GATE_LOG=1`（`sched_setattr` 返回后停点日志改 `pstr`）。
+- **实测效果与边界**：
+  - 分核 + 窗口静默使整链成功率显著提升：整链 **9/10** vs 未分核 **4/13**（Fisher 双侧 p≈0.0097，探索性小样本）。
+  - **边界**：该结果仅适用于锁屏低负载条件，解锁态或高负载尚未验证，仍可能随机失败，不能视为保证。
+  - **同 boot 约束**：一旦消费过任意 SLOT，每 boot 仅能运行一次（成功或崩溃后需重启）；仅在 `-EDEADLK` 阶段未触发就退出时（尚未消费），同 boot 可直接重试。
 
 ---
 
@@ -299,20 +287,20 @@ data[71]=node0(=base+0x300)、data[72]=highbit|protectable；造 12 个 ebitmap 
 - `selinux/const.h`：XYAO 的 task 偏移（0x6c0 等）、地址
 - `prim2/`：XYAO 的 User/AdminReserveKbytes_DATA 等
 - `signal/sig_handler.cpp`：vaddr = top − 0x4a0（原来 0x490 是错的）
-- `prim/prim.cpp`：w_ready/w_done 握手、[trace]、FAST_WAKE_LOG/DELTA/E4C_NICE0/NO_GATE_LOG…
+- `prim/prim.cpp`：w_ready/w_done 握手、CPU 4/8 默认分核与消费窗口静默、[trace]、DELTA/E4C_NICE0/NO_GATE_LOG…
 - `tools.cpp`：waiter 布局恢复 11 qword；layout 0/1/2
-- `main.cpp`：LEAK_ONLY 早退、XYAO_POC_* 模式、--client 分发、POC 默认 setenv
+- `main.cpp`：LEAK*ONLY 早退、XYAO_POC*\* 模式、--client 分发、POC 默认 setenv
 - `poc/pocmodes.{h,cpp}`（**新**，193 行）：权限查验、root daemon + client、xyao_step 进度行、--verify re-exec
 - 其余从 GhostLock-BRE 原样保留
 
 ---
 
-## 9. 两个 PoC 怎么用（PowerShell 7）
+## 9. 两个 PoC 怎么用
 
 两个 PoC 是同一份代码编译出来的**同一个二进制内容**，只是**文件名不同**；模式靠 env 选（`XYAO_POC_CHECK` / `XYAO_POC_SHELL`）。
 
-设置 `XYAO_POC_*` 之一时，main 会自动 `setenv`（不覆盖已有值）这 6 个已验证参数：
-FAST_WAKE_LOG=1、SHIFT_ALL=80000、DELTA=0、SKIP_ZERO_WRITE=1、E4C_NICE0=1、NO_GATE_LOG=1。
+设置 `XYAO_POC_*` 或 `XYAO_ROOT_MGR` 之一时，main 会自动 `setenv`（不覆盖已有值）以下已验证参数：
+SHIFT_ALL=80000、DELTA=0、SKIP_ZERO_WRITE=1、E4C_NICE0=1、NO_GATE_LOG=1。
 → 你只需要再给 `SLIDE=0x…`。
 
 ### 9.1 通用前置
@@ -375,11 +363,29 @@ dup2 到 0/1/2 → setgid(0); setuid(0) → execve("/system/bin/sh","sh","-i")�
   `ps` 见 `5757 root xyaw00-poc-shell`。
   （`sh -i` 走 socket 的 `sh: can't find tty fd` / `won't have full job control` 警告无害。）
 
+### 9.4 可选：BakaSU late-load root 管理器
+
+    pwsh -NoProfile -File .\scripts\root-mgr.ps1
+
+**命令行用法**
+
+- 语法：`pwsh -NoProfile -File .\scripts\root-mgr.ps1 [-Serial <序列号>] [-KeepLeak] [-ExtraEnv '<KEY=VALUE ...>'] [-BinPath <路径>]`
+- 默认（无参数）：`pwsh -NoProfile -File .\scripts\root-mgr.ps1`（自动选唯一设备、默认执行 cleanup、不追加环境变量、使用 `bin\xyaw00-root-mgr`；运行前校验 `Cpus_allowed_list` 含 CPU 4 和 8）
+
+| 参数                          | 默认值                                                            | 作用                                                                                                                                           |
+| ----------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-Serial <序列号>`            | 空（读取 `$env:ANDROID_SERIAL`，仍为空时由 `adb` 自动选唯一设备） | 指定 adb 设备序列号                                                                                                                            |
+| `-KeepLeak`                   | 关闭（`$false`）                                                  | **存在安全风险**：设置 `XYAO_KEEP_LEAK=1`，跳过 `cleanup_leak()`，保留 `0666` 内核写通道到重启，仅供调试使用                                   |
+| `-ExtraEnv '<KEY=VALUE ...>'` | 空                                                                | 追加设备端环境变量到 exploit 命令前，例如 `-ExtraEnv 'XYAO_STRICT_MODULES=1'`（模块预检严格模式；默认 `/data/adb/modules` 非空时只提醒并继续） |
+| `-BinPath <路径>`             | `bin\xyaw00-root-mgr`                                             | 指定要推送执行的 root-mgr 二进制路径                                                                                                           |
+
+在 exploit 第 8 步（`cleanup_leak()` 之前）通过签名短窗口加载经 XYAO HKIP 适配的 `bakasu-custom.ko`、执行 `libksud.so late-load` 并经临时 overlay 暴露 `/system/bin/su`，随后正常 cleanup 并启动复核脚本 `scripts/verify-root-mgr.ps1`；仅本 boot 有效，同 boot 限一次。完整选型、接入细节、HKIP 补丁与实机回归证据见 [docs/BAKASU-ADAPT.md](BAKASU-ADAPT.md)。
+
 ---
 
 ## 10. 风险与限制
 
-- **每 boot 一次**：成功后同 boot 再跑会挂（观测）；失败要重启再试（~25% 随机挂）。
+- **每 boot 一次**：成功后同 boot 再跑会挂；失败要重启再试。
 - **SELinux**：只是把 `selinux_state.policy` 换成内存里的 permissive 副本（hypervisor 保护的
   policy 没动）→ `getenforce` 仍显示 Enforcing。重启恢复。
 - **残留 sysctl 通道（POC 默认已收尾）**：flow 中途会把 user_reserve_kbytes / admin_reserve_kbytes 改成 0666、
@@ -392,7 +398,7 @@ dup2 到 0/1/2 → setgid(0); setuid(0) → execve("/system/bin/sh","sh","-i")�
   - 带 `XYAO_KEEP_LEAK=1` 跳过清理 → 回到旧状态（0666 任意写）直到重启；调试用
   - 重启后一切消失
 - 只在 XYAO-W00 / HarmonyOS 4.2.0.251 / 5.10.43 这套环境验证过，别处地址全不适用。
-- root 是进程级 cred（一次性），不像 root manager 那样有 su 接口。
+- PoC 本身的 root 是进程级 cred；BakaSU late-load 模式（§9.4）额外提供 Manager 与 `/system/bin/su`，但仍是本 boot 有效。
 
 ---
 
@@ -401,14 +407,20 @@ dup2 到 0/1/2 → setgid(0); setuid(0) → execve("/system/bin/sh","sh","-i")�
     README.md                      速览
     docs/XYAO-W00-ROOT-FLOW.md     ← 本文档
     docs/VERIFY.md                 复核清单
+    docs/BAKASU-ADAPT.md           BakaSU late-load 选型/流程/HKIP 适配与验证
     src/                           适配源码（xyaw00-port/port 的拷贝 + POC 增量）
+    src/mgr/rootmgr.{h,cpp}        root 管理器接入：签名窗口加载 ko、late-load、su overlay
     build.ps1                      编译（NDK r23b clang++，--target=aarch64-linux-android31；NDK 目录读 ndk_path.txt）
     ndk_path.txt                   NDK 目录（本机）
     bin/xyaw00-poc-check           PoC #1
     bin/xyaw00-poc-shell           PoC #2
+    bin/xyaw00-root-mgr            PoC + BakaSU late-load 的管理器构建
     scripts/poc-check.ps1          PoC #1 runner (pwsh 7)
     scripts/poc-shell.ps1          PoC #2 runner
     scripts/poc-shell-client.ps1   daemon 客户端
+    scripts/root-mgr.ps1           一键 BakaSU late-load（含预装 Manager / push / 状态门禁）
+    scripts/verify-root-mgr.ps1    Manager / su / module / cleanup 的独立复核
+    assets/bakasu/                 BakaSU.apk、libksud.so、bakasu-custom.ko、su、许可证与 manifest.json
     assets/boot251/                251 的 boot.img、Image.raw、vmlinux.elf、symbols.kallsyms（本地，.gitignore）
     .gitignore                     /bin/ /logs/ __pycache__ 等
     assets/config.txt              设备内核 config
@@ -420,6 +432,7 @@ dup2 到 0/1/2 → setgid(0); setuid(0) → execve("/system/bin/sh","sh","-i")�
 
 - GhostLock-BRE — https://github.com/natsuu233/GhostLock-BRE
 - CVE-2026-43499-ALN — https://github.com/Misaka-Zhao/CVE-2026-43499-ALN
+- BakaSU — https://github.com/Baka-SU/BakaSU（产物与许可说明见 `assets/bakasu/`）
 - vmlinux-to-elf — https://github.com/marin-m/vmlinux-to-elf
 - Linux v5.10.43 — https://github.com/gregkh/linux/tree/v5.10.43
   (arch/arm64/kernel/head.S, arch/arm64/kernel/kaslr.c, arch/arm64/include/asm/boot.h)

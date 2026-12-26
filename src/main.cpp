@@ -21,13 +21,13 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--verify")) return xyao_verify_main();
     // XYAO POC 模式：把已验证的一整套运行参数设为默认（不覆盖用户已设的 env）
     if (getenv("XYAO_POC_CHECK") || getenv("XYAO_POC_SHELL") || getenv("XYAO_ROOT_MGR")) {
-        setenv("FAST_WAKE_LOG", "1", 0);
         setenv("SHIFT_ALL", "80000", 0);
         setenv("DELTA", "0", 0);
         setenv("SKIP_ZERO_WRITE", "1", 0);
         setenv("E4C_NICE0", "1", 0);
         setenv("NO_GATE_LOG", "1", 0);
     }
+    xyao_timing_begin();
     Print print("main");
     ptime();
     print("程序运行开始");

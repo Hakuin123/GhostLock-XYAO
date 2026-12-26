@@ -39,8 +39,10 @@
 ```powershell
 pwsh -NoProfile -File .\build.ps1 -OutName xyaw00-root-mgr
 python .\scripts\verify_assets.py
-pwsh -NoProfile -File .\scripts\root-mgr.ps1 -ExtraEnv 'SILENT_CONSUME=1 LAT_TRACE=1'
+pwsh -NoProfile -File .\scripts\root-mgr.ps1
 ```
+
+`root-mgr.ps1` 默认启用分核与消费窗口静默（consumer CPU 4、waiter CPU 8，源码中的默认值），运行前会检查 `Cpus_allowed_list` 含 4/8。
 
 循环重试可用 `scripts/root-mgr-auto.ps1`；独立复核：
 
@@ -52,7 +54,7 @@ adb shell "/system/bin/su -c id"
 ### 2.2 宿主机脚本阶段（`scripts/root-mgr.ps1`）
 
 1. 调用 `python scripts/verify_assets.py --assets-only` 校验本地 4 个资产，检查设备在线、型号 `XYAO-W00` 与版本 `104.2.0.251`，等待 `sys.boot_completed=1`。
-2. 门禁：读取 `boot_id`，若与 `logs/root-mgr-last-boot.txt` 相同则拒绝（每 boot 仅允许一次 exploit）；若 `kernelsu` 已加载、`/system/bin/su` 或 `/mnt/xyaw00-su-overlay` 已存在则拒绝。
+2. 门禁：读取 `boot_id` 与 `Cpus_allowed_list`（必须含默认分核用的 CPU 4、8），若 `boot_id` 与 `logs/root-mgr-last-boot.txt` 相同则拒绝（每 boot 仅允许一次 exploit）；若 `kernelsu` 已加载、`/system/bin/su` 或 `/mnt/xyaw00-su-overlay` 已存在则拒绝。
 3. 推送与缓存：按 MD5 将二进制与 4 个资产增量推送到跨 boot 缓存 `/data/local/tmp/xyaw00-asset-cache`，再在设备内复制到本次 boot 专属目录 `/data/local/tmp/xyaw00-mgr-<boot_id前8位>`。
 4. 预装 Manager：用普通 shell 权限检查 `pm path`、`versionCode=35261` 与已安装 `base.apk` 校验值；不满足时用 `adb install -r` 重装并复核（规避曾出现过的 PM 记录在但 `/data/app` 缺失的失效安装）。对 MainActivity 可解析性只查一次，锁屏下解析失败仅告警不阻塞；触发前 `am force-stop` Manager。
 5. 运行 `LEAK_ONLY=1` 获取 KASLR slide，写入 `logs/root-mgr-last-boot.txt`，触发一次 `XYAO_ROOT_MGR=1 XYAO_MGR_DIR=... SLIDE=0x...`。
@@ -62,7 +64,7 @@ adb shell "/system/bin/su -c id"
 
 ### 2.3 设备端内核与用户态接入（`src/selinux/selinux.cpp`、`src/mgr/rootmgr.cpp`）
 
-`XYAO_ROOT_MGR=1` 自动沿用 PoC 的 6 个默认参数。由于 `Prim2::cleanup_leak()` 会还原 sysctl 表并令内核写原语失效，**所有依赖 kRW 的步骤必须在 cleanup 之前、同一进程内完成**，且所有子进程 `exec` 前均关闭继承的 sysctl fd：
+`XYAO_ROOT_MGR=1` 自动沿用 PoC 的 5 个默认参数。由于 `Prim2::cleanup_leak()` 会还原 sysctl 表并令内核写原语失效，**所有依赖 kRW 的步骤必须在 cleanup 之前、同一进程内完成**，且所有子进程 `exec` 前均关闭继承的 sysctl fd：
 
 1. **step 6 权限补满**：清 securebits 后用 kRW 将当前 cred 的 `cap_permitted(+0x30)` 与 `cap_effective(+0x38)` 写为 `0x1ffffffffff`（避免 `SECBIT_NO_SETUID_FIXUP` 导致 `setuid(0)` 跳过 capability 重算，影响 `chown`/`mount`）。
 2. **step 8 管理器安装（cleanup 之前）**：
@@ -127,7 +129,7 @@ hkip_check_gid_root+0xc4/0xdc
 ### 3.3 实机回归证据
 
 2026-12-20 23:10–23:17，boot `dbbe96ae-2a5b-4f4e-b76b-4632c9c7fcb1`：
-- 自动循环第 12 次尝试（`SILENT_CONSUME=1 LAT_TRACE=1`）走完 8/8 → `XYAO_ROOT_MGR: READY` → `XYAO_POC_CHECK: PASS` → `[persist] daemon pid 5801` → cleanup。
+- 自动循环第 12 次尝试（当时的实验参数 `SILENT_CONSUME=1 LAT_TRACE=1`，现已并入默认/移除）走完 8/8 → `XYAO_ROOT_MGR: READY` → `XYAO_POC_CHECK: PASS` → `[persist] daemon pid 5801` → cleanup。
 - 解锁后启动 Manager（pid `12523`），`verify-root-mgr.ps1` 输出 **`XYAO_ROOT_MGR_VERIFY: PASS (18 checks)`**，确认 Manager 持有 `anon_inode:[ksu_driver]` FD。
 - HKIP 回归：uptime 达 **354s**（超过旧崩溃点 `256.463s`）仍存活；执行 `adb install -r BakaSU.apk` 改写 `/data/system/packages.list`（mtime `1797779765` → `1797779767`），`dmesg` 在 `397.510s`、`399.398s` 两次出现 `KernelSU: packages.list detected: 128`，而 `GID root escalation`、`hkip_check_gid_root`、`do_track_throne`、`Searching for manager` 均命中 **0**，同 boot 存活且 `/system/bin/su -c id` 仍为 `uid=0`。
 

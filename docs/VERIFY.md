@@ -1,7 +1,7 @@
 # 复核清单（VERIFY）
 
 每条主文档的结论 → 怎么自己核验。能自动的都在 `scripts/verify_assets.py`。
-（在 `xyao-root-flow` 目录，PowerShell 7）
+（在工作区根目录，PowerShell 7）
 
 ## A. 一键自动复核（资产/符号/对比）
 
@@ -16,6 +16,8 @@
    还断言 18 段差异恰好属于三类：日期 26B + GNU build-id 20B + 3×cpio mtime 7B。
 4. 与 104.2.0.248 的 `Image.raw` 比：`diff_ranges=18 diff_bytes=67 first=0x2bdb569`
    （需要旧工作区的那个文件还在；不在时 skip）。→ §4.4 「同一份内核」的硬证据。
+5. `assets/bakasu/` 中 `BakaSU.apk`、`libksud.so`、`bakasu-custom.ko`、`su` 的 SHA-256 与 `assets/bakasu/manifest.json` 一致；KO vermagic=`5.10.43 SMP preempt mod_unload modversions aarch64`，含 `borrowed_policy` 三个 module_param；226 个未定义导入符号全部能在 XYAO `symbols.kallsyms` 找到（其中 60 个不在标准 ksymtab，属 libksud 运行时重定位路径）；`__versions` 大小 0；关键符号 `sig_enforce=ffffffc01333f0e8`、`selinux_state=ffffffc013731c68`。
+   本次输出：`KO undefined symbols=226 in XYAO kallsyms missing=0`、`KO __versions size=0; imports except ksymtab=60 (expected 60; libksud runtime-relocation path)` → `RESULT: ALL OK`。
 
 **本次实际输出（要点摘要）**（2026-12-20）：
 
@@ -79,7 +81,7 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
 带 `XYAO_KEEP_LEAK=1`（或 `-KeepLeak`）跳过 cleanup 时是旧状态：user/admin 仍 0666 → 任意本地进程可写内核。
 （那种状态下实测过：`ls -l` 为 -rw-rw-rw-；`cat tcp_mem` 吐出很长一串数字；`cat user_reserve_kbytes` 是一个内核指针样的值。）
 
-**cleanup 是新加的代码，尚未在设备上成功跑过一次（要有一次成功 boot 才能验）。**
+**cleanup 已在实机成功 boot 上验证**（2026-12-20，boot `efa26bca…`）：三个 sysctl mode=644，user/admin 恢复 131072/8192，tcp_mem 只读残留仍存在。
 
 ### C4. 实机验证（PoC #1 ✅ / PoC #2 ✅）
 
@@ -92,9 +94,11 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
 
 - **H1（do_notify_resume 踩 waiter）**：是子代理根据反汇编提出的机制，符合现象但**没有**直接抓到。
   主文档已标 "H1 假设"。
-- 「~25%」是经验数字，不是精确统计。
+- 分核 + 窗口静默的 9/10 vs 4/13（Fisher 双侧 p≈0.0097）为锁屏低负载下的探索性小样本统计，解锁/高负载尚未验证。
 - 只来自旧 HANDOFF / 现场叙述、工作区内没有可复算日志的：残留 sysctl 0666 的观察（C3 文字）、两次早期成功的 slide。
 - 「.251 未修 CVE」= 由「.251 == .248，且 .248 的 remove_waiter 反汇编是 current 版」推得（§3）。
+ - `bakasu-custom.ko` 基于同 SoC 的 ALN v7 产物做 XYAO HKIP 适配：符号名/vermagic 对上不能证明 CFI/LTO 类型哈希、全部结构偏移与 XYAO 一致；「XYAO 实机已验证」必须以 `verify-root-mgr.ps1` 与 HKIP 回归结果为准。
+ - 「libksud 对 60 个非 ksymtab 导入做运行时重定位」来自 ALN 文档，不是 XYAO 上直接观测；`borrowed_policy` 预检只看两个指针相等，来自 ALN 补丁源码。
 
 ## E. 怎么重跑（最简）
 
@@ -102,3 +106,14 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
     pwsh -File .\scripts\poc-check.ps1
 
 脚本会 push / 取 slide / 跑 XYAO_POC_CHECK=1 → 打印 `PASS` 并把日志存到 `logs/`。
+
+## F. BakaSU late-load root 管理器
+
+在干净 boot 上（每个 boot 只能试一次）：
+
+    python .\scripts\verify_assets.py
+    pwsh -NoProfile -File .\scripts\root-mgr.ps1
+    pwsh -NoProfile -File .\scripts\verify-root-mgr.ps1
+    adb shell '/system/bin/su -c id'
+
+`root-mgr.ps1` 负责本地资产校验（依据 `assets/bakasu/manifest.json`）、预装 Manager、增量推送与一次性 exploit，并在 `cleanup_leak()` 之前完成 LKM 加载、late-load 与临时 `su` overlay；`verify-root-mgr.ps1` 独立核验普通 shell `uid=2000`、`kernelsu` Live、`/system/bin/su` 与 `/system/bin/sh` 校验值、`/system/bin/su -c id`、`ksud debug info`、Manager `[ksu_driver]` FD、init 挂载视图及 cleanup 后 sysctl（完整通过共 18 项，末尾输出 `XYAO_ROOT_MGR_VERIFY: PASS (...)`）。完整流程、HKIP 适配与 2026-12-20 实机回归证据见 [docs/BAKASU-ADAPT.md](BAKASU-ADAPT.md)。
