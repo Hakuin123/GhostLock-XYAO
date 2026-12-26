@@ -22,6 +22,17 @@ $st = (& adb devices | Out-String)
 if ($Serial) { $online = $st -match ([regex]::Escape($Serial) + '\s+device') } else { $online = $st -match '\sdevice\s' }
 if (-not $online) { Write-Host '[-] 设备不在线 (adb devices)'; exit 1 }
 
+# 默认分核写死 CPU 4/8（src/prim/prim.cpp），不允许的 CPU 会让 sched_setaffinity 失败并静默继续未分核。
+$cpuLine = (& adb @adbArgs shell 'grep "^Cpus_allowed_list:" /proc/self/status' 2>&1 | Out-String).Trim()
+if ($cpuLine -notmatch '^Cpus_allowed_list:') { Write-Host '[-] 读不到 Cpus_allowed_list，无法确认分核所需的 CPU 4/8'; exit 1 }
+$cpuSpec = ($cpuLine -replace '^Cpus_allowed_list:\s*', '').Trim()
+$allowedCpus = @()
+foreach ($part in ($cpuSpec -split ',')) {
+    if ($part -match '^(\d+)-(\d+)$') { $allowedCpus += [int]$Matches[1]..[int]$Matches[2] }
+    elseif ($part -match '^\d+$') { $allowedCpus += [int]$part }
+}
+if (($allowedCpus -notcontains 4) -or ($allowedCpus -notcontains 8)) { Write-Host "[-] Cpus_allowed_list 不包含分核所需的 CPU 4/8: $cpuSpec"; exit 1 }
+
 $md5 = (Get-FileHash -LiteralPath $bin -Algorithm MD5).Hash.ToLower()
 & adb @adbArgs push $bin "/data/local/tmp/$name" | Out-Null
 & adb @adbArgs shell "chmod 755 /data/local/tmp/$name"

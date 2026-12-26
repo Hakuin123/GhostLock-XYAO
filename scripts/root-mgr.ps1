@@ -10,7 +10,8 @@ $script:stageWatch = [System.Diagnostics.Stopwatch]::StartNew()
 $script:stageLast = 0.0
 function Mark-Stage([string]$Name) {
     $elapsed = $script:stageWatch.Elapsed.TotalSeconds
-    Write-Host ('[timing] {0}: +{1:F2}s, total {2:F2}s' -f $Name, ($elapsed - $script:stageLast), $elapsed)
+    # 类似 dmesg：方括号里是脚本开始以来的绝对秒数，+ 是距上一阶段的增量。
+    Write-Host ('[timing] [{0,9:F3}s] {1}: +{2:F3}s' -f $elapsed, $Name, ($elapsed - $script:stageLast))
     $script:stageLast = $elapsed
 }
 Mark-Stage 'begin'
@@ -69,6 +70,16 @@ Write-Host "[meta] binary_sha256=$binSha"
 # 这些字段不在设备侧临界窗口内采集，用来区分开机时长、负载和可用 CPU 的混杂。
 $metaOut = (& adb @adbArgs shell 'cat /proc/uptime; cat /proc/loadavg; grep "^Cpus_allowed_list:" /proc/self/status; grep "^Cpus_allowed:" /proc/self/status' 2>&1 | Out-String).Trim()
 Write-Host "[meta] uptime/loadavg/affinity:`n$metaOut"
+# 分核已写死为 consumer CPU 4 / waiter CPU 8（src/prim/prim.cpp）；不允许的 CPU 会导致 sched_setaffinity 失败。
+$cpuLine = ($metaOut -split "`n" | Where-Object { $_ -match '^Cpus_allowed_list:' } | Select-Object -First 1)
+if (-not $cpuLine) { Fail '读不到 Cpus_allowed_list，无法确认分核所需的 CPU 4/8' }
+$cpuSpec = ($cpuLine -replace '^Cpus_allowed_list:\s*', '').Trim()
+$allowedCpus = @()
+foreach ($part in ($cpuSpec -split ',')) {
+    if ($part -match '^(\d+)-(\d+)$') { $allowedCpus += [int]$Matches[1]..[int]$Matches[2] }
+    elseif ($part -match '^\d+$') { $allowedCpus += [int]$part }
+}
+if (($allowedCpus -notcontains 4) -or ($allowedCpus -notcontains 8)) { Fail "Cpus_allowed_list 不包含分核所需的 CPU 4/8: $cpuSpec" }
 $stateFile = Join-Path $logdir 'root-mgr-last-boot.txt'
 if (Test-Path -LiteralPath $stateFile) {
     $lastBoot = (Get-Content -LiteralPath $stateFile -TotalCount 1).Trim()
@@ -166,6 +177,7 @@ if ($o -notmatch '\(0x([0-9a-fA-F]+) B\)') { Fail "LEAK 失败: $o" }
 $slide = $Matches[1]
 Write-Host "[*] slide = 0x$slide"
 Mark-Stage 'kaslr_leak'
+$prepSecs = $script:stageWatch.Elapsed.TotalSeconds
 
 # 从这一刻起本 boot 已消费 exploit 机会；先落盘标记，避免意外重试。
 Set-Content -LiteralPath $stateFile -Value $bootId -Encoding ascii
@@ -185,6 +197,7 @@ if ($out -notmatch 'XYAO_ROOT_MGR: READY') {
 }
 Write-Host "[+] root manager setup READY -- log: $log"
 Mark-Stage 'exploit_and_manager'
+$exploitSecs = $script:stageWatch.Elapsed.TotalSeconds - $prepSecs
 
 # overlay 变化后重启 Manager，让它重新走 zygote 的 FD 注入路径。
 & adb @adbArgs shell "am force-stop $pkg" | Out-Null
@@ -215,7 +228,10 @@ if (-not $managerReady -and ($startOut -match 'Error' -or $mgrPidAfter -notmatch
     Write-Host '[!] Manager 未能启动（可能尚未解锁）。先验收核心链路；解锁后请重新 am start 并重跑 verify-root-mgr.ps1。'
     $verifyArgs += '-SkipManagerCheck'
 }
+$verifyStartSecs = $script:stageWatch.Elapsed.TotalSeconds
 & pwsh @verifyArgs
 $verifyCode = $LASTEXITCODE
 Mark-Stage 'verify'
+$totalSecs = $script:stageWatch.Elapsed.TotalSeconds
+Write-Host ('[summary] 准备 {0:F2}s | 提权 {1:F2}s | 验证 {2:F2}s | 总计 {3:F2}s' -f $prepSecs, $exploitSecs, ($totalSecs - $verifyStartSecs), $totalSecs)
 exit $verifyCode

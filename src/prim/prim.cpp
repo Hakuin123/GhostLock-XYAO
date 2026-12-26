@@ -13,6 +13,8 @@
 #include <asm-generic/unistd.h>
 #include <linux/futex.h>
 #include <cstdio>
+#include <sched.h>
+#include <cstdlib>
 #include "../const.h"
 #include "../tools.h"
 using std::cout, std::dec, std::hex, std::endl;
@@ -96,6 +98,20 @@ static void start_chain_trace() {
     std::thread(chain_trace_logger).detach();
 }
 
+
+// XYAO-W00 实测（锁屏低负载）分核：consumer 固定 CPU 4、waiter 固定 CPU 8，整链 9/10（未分核 4/13）。
+// 4/8 是非 SMT 兄弟的两个物理核；不要改成同核或同一物理核的兄弟核。仅适用于本工程支持的 XYAO-W00。
+static constexpr int kConsumerCpu = 4;
+static constexpr int kWaiterCpu = 8;
+
+static void pin_current_to_cpu(const char *role, int cpu) {
+    cpu_set_t set; CPU_ZERO(&set); CPU_SET(cpu, &set);
+    if (sched_setaffinity(0, sizeof(set), &set) != 0) {
+        char b[160]; snprintf(b, sizeof(b), "[pin] %s -> cpu %d failed: %s\n", role, cpu, strerror(errno)); pstr(b);
+        return;
+    }
+    char b[96]; snprintf(b, sizeof(b), "[pin] %s -> cpu %d\n", role, cpu); pstr(b);
+}
 
 // 用 perf PERF_SAMPLE_REGS_INTR 采本线程内核态 SP，按 THREAD_SIZE(0x4000) 对齐推内核栈顶
 static unsigned long probe_kstack_top() {
@@ -239,6 +255,8 @@ void Prim::write_rt_no_lock(unsigned long addr, unsigned long val, int layout) {
 }
 
 Prim::Prim() {
+    // 先设置调用线程（consumer/main）的 affinity，再建 W/O，使它们继承同一 mask；W 再按需覆盖。
+    pin_current_to_cpu("consumer", kConsumerCpu);
     Print print("Prim构造");
     //如果不是lock_free，会退化成锁，触发系统调用，影响利用链。可换成std::atomic_flag
     static_assert(std::atomic<bool>::is_always_lock_free);
@@ -294,6 +312,7 @@ Prim::~Prim() {
 void Prim::waiter() {
     Print print("W");
     w_tid = my_tid();
+    pin_current_to_cpu("waiter", kWaiterCpu);
     {
         unsigned long top = probe_kstack_top();
         g_kstack_top.store(top);
@@ -355,8 +374,8 @@ void Prim::owner() {
 }
 
 void Prim::consumer() {
-    if (getenv("FAST_WAKE_LOG")) pstr("[trace] consumer enter (fast)\n");
-    else gate_log("[trace] consumer enter\n");
+    // 消费窗口内不做任何会进入内核的日志/文件 I/O：write 会把 waiter 悬垂窗口拉长。
+    // 这是实测默认配置的一部分（配合 CPU 4/8 分核，锁屏低负载整链 9/10）；窗口外日志照常。
     //此后到消费完别做其他事
     if (delay_us > 0) {
         auto until = rdcnt() + delay_us * (frq / 1000'000UL);
@@ -364,11 +383,7 @@ void Prim::consumer() {
             asm volatile("yield");
         }
     }
-    if (getenv("FAST_WAKE_LOG")) pstr("[trace] waiting w_ready before sched_setattr (fast)\n");
-    else gate_log("[trace] waiting w_ready before sched_setattr\n");
     while (!w_ready) asm volatile("yield");
-    if (getenv("FAST_WAKE_LOG")) pstr("[trace] w_ready seen; calling sched_setattr (fast)\n");
-    else gate_log("[trace] w_ready seen; calling sched_setattr\n");
     if (getenv("CHAIN_TRACE")) start_chain_trace();
     int prefd = -1;
     if (getenv("PREOPEN_LOG")) {
