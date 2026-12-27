@@ -35,7 +35,7 @@ function Fail([string]$msg, [int]$code = 1) { Write-Host "[-] $msg"; exit $code 
 $verifyAssets = Join-Path $PSScriptRoot 'verify_assets.py'
 $py = Get-Command python -ErrorAction SilentlyContinue
 if (-not $py) { Fail '找不到 python，无法校验 assets/bakasu 资产（需要 Python 3）' }
-$assetCheck = (& $py.Source $verifyAssets --assets-only 2>&1 | Out-String)
+$assetCheck = (& $py.Source $verifyAssets --assets-only --fetch 2>&1 | Out-String)
 if ($LASTEXITCODE -ne 0) {
     Write-Host $assetCheck.TrimEnd()
     Fail '本地 BakaSU 资产校验失败（见上）'
@@ -143,7 +143,7 @@ if ($pmPath -match 'package:(\S+base\.apk)') {
     $installedApk = $Matches[1]
     $dump = (& adb @adbArgs shell "dumpsys package $pkg" | Out-String)
     $ih = (& adb @adbArgs shell "sha256sum $installedApk" 2>$null | Out-String)
-    if (($dump -match 'versionCode=35261') -and ($ih -match $apkSha)) { $needInstall = $false }
+    if (($dump -match 'versionCode=35341') -and ($ih -match $apkSha)) { $needInstall = $false }
 }
 if ($needInstall) {
     Write-Host '[*] 用 adb install -r 安装 BakaSU Manager（exploit 之前）...'
@@ -157,7 +157,7 @@ if ($needInstall) {
     $dump = (& adb @adbArgs shell "dumpsys package $pkg" | Out-String)
     $ih = (& adb @adbArgs shell "sha256sum $installedApk" 2>$null | Out-String)
 }
-if ($dump -notmatch 'versionCode=35261') { Fail 'BakaSU Manager versionCode 不是 35261' }
+if ($dump -notmatch 'versionCode=35341') { Fail 'BakaSU Manager versionCode 不是 35341' }
 if ($ih -notmatch $apkSha) { Fail "已安装 BakaSU Manager 的 APK 哈希不符: $ih" }
 Mark-Stage 'manager_validate'
 # Activity 解析不是 exploit 的前置条件；锁屏时不再等 20 秒，只查一次就继续。

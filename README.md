@@ -52,7 +52,7 @@ pwsh -NoProfile -File .\scripts\root-mgr.ps1
 ```
 > 命令行用法参见：[docs/XYAO-W00-ROOT-FLOW.md#9.4](docs/XYAO-W00-ROOT-FLOW.md#94-可选bakaSU-late-load-root-管理器)
 - **成功表现**：`XYAO_ROOT_MGR: READY` → `XYAO_POC_CHECK: PASS` → `[persist] daemon pid N` → `XYAO_ROOT_MGR_VERIFY: PASS (...)`；成功后可用 `pwsh -NoProfile -File .\scripts\verify-root-mgr.ps1` 与 `adb shell '/system/bin/su -c id'` 复核。
-- 该模式在 exploit 第 8 步（默认 cleanup 之前）加载经 XYAO HKIP 适配的 BakaSU LKM、运行 `late-load` 并经本 boot 临时 overlay 提供 `/system/bin/su`（仅本 boot 有效、非开机自启）；选型、完整流程、HKIP 适配与实机回归详见 [docs/BAKASU-ADAPT.md](docs/BAKASU-ADAPT.md)。
+- 该模式在第 8 步（默认 cleanup 之前）加载经 XYAO HKIP 适配的 BakaSU v1.0.0（35341 / UAPI 7）LKM、运行 `late-load` 并经本 boot 临时 overlay 提供 `/system/bin/su`（仅本 boot 有效、非开机自启）；选型、完整流程、HKIP 适配与实机回归详见 [docs/BAKASU-ADAPT.md](docs/BAKASU-ADAPT.md)。
 
 ### 第 3 步：连入 root shell（仅选项 B 需要）
 

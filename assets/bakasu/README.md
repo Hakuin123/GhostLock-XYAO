@@ -4,7 +4,7 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `BakaSU.apk` | BakaSU Manager（`com.resukisu.resukisu`，versionCode 35261）；由 `root-mgr.ps1` 在 exploit 前用 `adb install -r` 安装 |
+| `BakaSU.apk` | BakaSU Manager（`com.resukisu.resukisu`，v1.0.0 / versionCode 35341）；由 `root-mgr.ps1` 在前置阶段用 `adb install -r` 安装 |
 | `libksud.so` | ksud / late-load 用户态组件 |
 | `bakasu-custom.ko` | XYAO 适配后的 BakaSU 内核模块（KO），在 exploit 的签名窗口内加载 |
 | `su` | 挂到 `/system/bin/su` 的 su shim（临时 overlay，仅本 boot 有效） |
@@ -13,10 +13,10 @@
 
 ## 来源与改动
 
-- `BakaSU.apk`、`libksud.so` 来自 BakaSU 上游 commit `5d6d1843c8937f5ff2a145dc89a0cf46030ae6f8` 的构建（[CI run 43722184020](https://github.com/Baka-SU/BakaSU/actions/runs/43722184020)）；上游源码见 [Baka-SU/BakaSU](https://github.com/Baka-SU/BakaSU/tree/5d6d1843c8937f5ff2a145dc89a0cf46030ae6f8)。
-- `su` 为对应 BakaSU UAPI 的 su shim 构建产物。
-- `bakasu-custom.ko` 基于 ALN v7 补丁后的 BakaSU，并做 XYAO HKIP 适配：在 `ksu_defer_track_throne` 与 `ksu_track_throne_tw_func` 的 prologue 后直接跳转到 epilogue，禁用 `/data/system/packages.list` 变化触发的延迟 `track_throne`，避免 `hkip_check_gid_root` 触发内核 panic。详见 `docs/BAKASU-ADAPT.md`。
-- 本目录只保留适配后的 `bakasu-custom.ko`，不再包含原 ALN v7 KO 备份和上游的 `SHA256SUMS.txt`。
+- `BakaSU.apk`、`libksud.so` 来自 BakaSU 官方正式版 `v1.0.0`（commit `5a0e8dd6cbfe62690d8060a3c3e98d35fe686eac`，versionCode 35341，UAPI 7）。
+- `su` 为对应 BakaSU UAPI 7 的 su shim 构建产物。
+- `bakasu-custom.ko` 基于官方 `v1.0.0` 做源码级借用策略与 XYAO HKIP 适配编译（`v1.0.0-549c15df@BakaSU`，`KSU_VERSION=35341`）：在 `pkg_observer.c` 禁用 `packages.list` 延迟 `track_throne`、拒绝动态管理器写操作与 `selinux_hide`、并在借用模式下将默认根域映射为 `u:r:shell:s0`。详见 `docs/BAKASU-ADAPT.md`。
+- `BakaSU.apk`、`libksud.so` 为未经修改的官方 v1.0.0 原版产物，已移出 Git 跟踪（加入 `.gitignore`）；首次运行 `scripts/root-mgr.ps1` 或 `python scripts/verify_assets.py --assets-only --fetch` 时会自动按 `manifest.json` 下载 APK、校验 SHA-256 并解压出 `libksud.so`。
 
 ## 哈希
 

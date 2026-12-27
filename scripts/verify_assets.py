@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """复核 assets/boot251 的哈希 / boot header / 关键符号及 BakaSU 资产。
-用法: python scripts/verify_assets.py [--assets-only]   (在工作目录跑即可)
+用法: python scripts/verify_assets.py [--assets-only] [--fetch]   (在工作目录跑即可)
 """
-import hashlib, json, struct, sys
+import hashlib, json, struct, sys, urllib.request, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,27 +28,80 @@ BAKASU_MANIFEST = BAKASU_DIR / "manifest.json"
 
 
 def load_bakasu_manifest():
-    """读取 assets/bakasu/manifest.json：BakaSU 运行时资产的唯一哈希来源。"""
+    """读取 assets/bakasu/manifest.json：BakaSU 运行时资产的唯一哈希与来源清单。"""
     data = json.loads(BAKASU_MANIFEST.read_text(encoding="utf-8"))
     files = data.get("files")
     if not isinstance(files, dict) or not files:
         raise ValueError("manifest 缺少非空 files 映射")
-    return files
+    upstream = data.get("upstream") or {}
+    return files, upstream
 
 
-def check_bakasu_hashes():
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ensure_upstream_assets(expected, upstream):
+    """按 manifest.upstream 自动补齐缺失或哈希不符的官方文件（下载 APK / 解压 libksud.so）。"""
+    # 先处理直接下载项（如 BakaSU.apk），再处理从 APK 解压项（如 libksud.so），确保依赖顺序正确。
+    ordered = sorted(upstream.items(), key=lambda kv: 0 if "url" in kv[1] else 1)
+    for name, spec in ordered:
+        exp = expected.get(name, "").lower()
+        dst = BAKASU_DIR / name
+        if dst.is_file() and exp and _sha256_file(dst) == exp:
+            continue
+        tmp = BAKASU_DIR / (name + ".tmp")
+        try:
+            if "url" in spec:
+                url = spec["url"]
+                print(f"FETCH {name} <- {url}")
+                req = urllib.request.Request(url, headers={"User-Agent": "xyao-root-flow/verify_assets"})
+                with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
+                    while True:
+                        buf = resp.read(256 * 1024)
+                        if not buf:
+                            break
+                        out.write(buf)
+            elif "extract_from" in spec and "entry" in spec:
+                src = BAKASU_DIR / spec["extract_from"]
+                if not src.is_file():
+                    print(f"FAIL extract {name}: 缺少源包 {src.name}")
+                    continue
+                print(f"EXTRACT {name} <- {src.name}:{spec['entry']}")
+                with zipfile.ZipFile(src, "r") as zf:
+                    tmp.write_bytes(zf.read(spec["entry"]))
+            else:
+                continue
+            got = _sha256_file(tmp)
+            if exp and got != exp:
+                print(f"FAIL {name} 哈希校验不通过: got={got} expected={exp}")
+                tmp.unlink(missing_ok=True)
+                continue
+            tmp.replace(dst)
+        except Exception as e:
+            print(f"FAIL 获取 {name}: {e}")
+            tmp.unlink(missing_ok=True)
+
+
+def check_bakasu_hashes(fetch=False):
     """按 manifest 校验 BakaSU 运行时资产，返回失败数。"""
     try:
-        expected = load_bakasu_manifest()
+        expected, upstream = load_bakasu_manifest()
     except Exception as e:
         print(f"FAIL 读取 BakaSU manifest: {e}")
         return 1
+    if fetch and upstream:
+        ensure_upstream_assets(expected, upstream)
     fails = 0
     for name, exp in expected.items():
         p = BAKASU_DIR / name
         if not p.is_file():
-            fails += 1; print(f"FAIL missing {name}"); continue
-        got = hashlib.sha256(p.read_bytes()).hexdigest()
+            fails += 1; print(f"FAIL missing {name} (可加 --fetch 自动获取)"); continue
+        got = _sha256_file(p)
         ok = got == exp.lower()
         fails += (not ok)
         print(("OK  " if ok else "FAIL") + f" {name} {got[:24]}...")
@@ -94,9 +147,10 @@ def elf_undefined_symbols(data):
     return out
 
 def main():
+    fetch = "--fetch" in sys.argv[1:]
     if "--assets-only" in sys.argv[1:]:
         print("== BakaSU late-load artifacts ==")
-        fails = check_bakasu_hashes()
+        fails = check_bakasu_hashes(fetch=fetch)
         print("\nRESULT:", "ALL OK" if fails == 0 else f"{fails} FAIL(s)")
         return 0 if fails == 0 else 1
 
@@ -134,7 +188,7 @@ def main():
 
     print("== 4) BakaSU late-load artifacts ==")
     bk = ROOT / "assets" / "bakasu"
-    fails += check_bakasu_hashes()
+    fails += check_bakasu_hashes(fetch=fetch)
     ko = (bk / "bakasu-custom.ko").read_bytes()
     ok_vm = b"vermagic=5.10.43 SMP preempt mod_unload modversions aarch64\x00" in ko
     ok_param = all(x in ko for x in (b"borrowed_policy\x00", b"borrowed_policy_addr\x00", b"borrowed_avc_addr\x00"))
@@ -147,9 +201,9 @@ def main():
         miss = sorted(set(undef) - set(syms))
         noexp = [n for n in set(undef) if ("__ksymtab_" + n) not in syms and ("__ksymtab_gpl_" + n) not in syms]
         print(f"KO undefined symbols={len(set(undef))} in XYAO kallsyms missing={len(miss)}")
-        print(f"KO __versions size={byname.get('__versions', {}).get('sh_size', -1)}; imports except ksymtab={len(noexp)} (expected 60; libksud runtime-relocation path)")
+        print(f"KO __versions size={byname.get('__versions', {}).get('sh_size', -1)}; imports except ksymtab={len(noexp)} (expected 61; libksud runtime-relocation path)")
         if miss: print("missing:", ", ".join(miss[:20]))
-        ok_elf = len(set(undef)) == 226 and not miss
+        ok_elf = len(set(undef)) == 231 and not miss
         fails += (not ok_elf); print("OK" if ok_elf else "FAIL")
         print("key XYAO symbols: sig_enforce=", syms.get("sig_enforce"), "selinux_state=", syms.get("selinux_state"), "init_thread_union=", syms.get("init_thread_union"))
         ok_addr = syms.get("sig_enforce") == "ffffffc01333f0e8" and syms.get("selinux_state") == "ffffffc013731c68"

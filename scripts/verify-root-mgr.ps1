@@ -51,11 +51,11 @@ $rootId = (RootSh 'id').Trim()
 Result 'PoC root daemon 仍可用' ($rootId -match 'uid=0\(root\)') (($rootId -split '\r?\n' | Select-Object -Last 1))
 
 $info = RootSh '/data/adb/ksud debug info'
-$infoOk = ($info -match 'lkm:\s*true') -and ($info -match 'late_load:\s*true') -and ($info -match 'runtime_mode:\s*late-load')
-Result 'ksud debug info: lkm/late_load/runtime_mode' $infoOk (($info -split '\r?\n' | Where-Object { $_ -match 'version|lkm|late_load|runtime_mode' }) -join '; ')
+$infoOk = ($info -match 'version:\s*35341') -and ($info -match 'uapi_version:\s*7') -and ($info -match 'lkm:\s*true') -and ($info -match 'late_load:\s*true') -and ($info -match 'runtime_mode:\s*late-load')
+Result 'ksud debug info: version=35341/uapi=7/lkm/late_load/runtime_mode' $infoOk (($info -split '\r?\n' | Where-Object { $_ -match 'version|lkm|late_load|runtime_mode' }) -join '; ')
 
 $dump = (Sh "dumpsys package $pkg").Trim()
-Result 'BakaSU Manager versionCode=35261' ($dump -match 'versionCode=35261') ''
+Result 'BakaSU Manager versionCode=35341' ($dump -match 'versionCode=35341') ''
 $pkgPath = (Sh "pm path $pkg").Trim()
 $pkgPathOk = $pkgPath -match 'package:(\S+base\.apk)'
 $pkgHash = ''

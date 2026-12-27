@@ -16,8 +16,8 @@
    还断言 18 段差异恰好属于三类：日期 26B + GNU build-id 20B + 3×cpio mtime 7B。
 4. 与 104.2.0.248 的 `Image.raw` 比：`diff_ranges=18 diff_bytes=67 first=0x2bdb569`
    （需要旧工作区的那个文件还在；不在时 skip）。→ §4.4 「同一份内核」的硬证据。
-5. `assets/bakasu/` 中 `BakaSU.apk`、`libksud.so`、`bakasu-custom.ko`、`su` 的 SHA-256 与 `assets/bakasu/manifest.json` 一致；KO vermagic=`5.10.43 SMP preempt mod_unload modversions aarch64`，含 `borrowed_policy` 三个 module_param；226 个未定义导入符号全部能在 XYAO `symbols.kallsyms` 找到（其中 60 个不在标准 ksymtab，属 libksud 运行时重定位路径）；`__versions` 大小 0；关键符号 `sig_enforce=ffffffc01333f0e8`、`selinux_state=ffffffc013731c68`。
-   本次输出：`KO undefined symbols=226 in XYAO kallsyms missing=0`、`KO __versions size=0; imports except ksymtab=60 (expected 60; libksud runtime-relocation path)` → `RESULT: ALL OK`。
+5. `assets/bakasu/` 中 `BakaSU.apk`、`libksud.so`、`bakasu-custom.ko`、`su` 的 SHA-256 与 `assets/bakasu/manifest.json` 一致；KO vermagic=`5.10.43 SMP preempt mod_unload modversions aarch64`，含 `borrowed_policy` 三个 module_param；231 个未定义导入符号全部能在 XYAO `symbols.kallsyms` 找到（其中 61 个不在标准 ksymtab，属 libksud 运行时重定位路径）；`__versions` 大小 0；关键符号 `sig_enforce=ffffffc01333f0e8`、`selinux_state=ffffffc013731c68`。
+   输出要点：`KO undefined symbols=231 in XYAO kallsyms missing=0`、`KO __versions size=0; imports except ksymtab=61 (expected 61; libksud runtime-relocation path)` → `RESULT: ALL OK`。
 
 **本次实际输出（要点摘要）**（2026-12-20）：
 
@@ -98,7 +98,7 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
 - 只来自旧 HANDOFF / 现场叙述、工作区内没有可复算日志的：残留 sysctl 0666 的观察（C3 文字）、两次早期成功的 slide。
 - 「.251 未修 CVE」= 由「.251 == .248，且 .248 的 remove_waiter 反汇编是 current 版」推得（§3）。
  - `bakasu-custom.ko` 基于同 SoC 的 ALN v7 产物做 XYAO HKIP 适配：符号名/vermagic 对上不能证明 CFI/LTO 类型哈希、全部结构偏移与 XYAO 一致；「XYAO 实机已验证」必须以 `verify-root-mgr.ps1` 与 HKIP 回归结果为准。
- - 「libksud 对 60 个非 ksymtab 导入做运行时重定位」来自 ALN 文档，不是 XYAO 上直接观测；`borrowed_policy` 预检只看两个指针相等，来自 ALN 补丁源码。
+ - 「libksud 对 61 个非 ksymtab 导入做运行时重定位」来自 ALN 文档，不是 XYAO 上直接观测；`borrowed_policy` 预检只看两个指针相等，来自适配补丁源码。
 
 ## E. 怎么重跑（最简）
 

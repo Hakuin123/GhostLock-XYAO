@@ -30,3 +30,15 @@ serial.txt
 
 # 大镜像（本地保留，不入库）
 /assets/boot251/
+
+# BakaSU 官方原包与从中解出的 libksud.so（运行时自动获取）
+/assets/bakasu/BakaSU.apk
+/assets/bakasu/libksud.so
+
+# 编辑器/系统临时文件
+*.TMP
+*~RF*.TMP
+*~
+
+# 研究草稿与大型产物（本地保留供查阅）
+/research/

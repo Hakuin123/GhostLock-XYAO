@@ -48,9 +48,9 @@ constexpr const char *P_KSUD_DEBUG = "/data/adb/ksud";
 
 // XYAO 104.2.0.251 的链接地址（symbols.kallsyms）。运行时还需加 slide 与 SHIFT_ALL。
 constexpr unsigned long LINK_SIG_ENFORCE_XYAO = 0xffffffc01333f0e8UL;
-constexpr unsigned long long LIBKSUD_SIZE = 5973320ULL;
-constexpr unsigned long long KO_SIZE = 420240ULL;
-constexpr unsigned long long SU_SIZE = 2664ULL;
+constexpr unsigned long long LIBKSUD_SIZE = 6007496ULL;
+constexpr unsigned long long KO_SIZE = 427352ULL;
+constexpr unsigned long long SU_SIZE = 2648ULL;
 
 void ml(const char *fmt, ...) {
     char b[1024];
@@ -369,6 +369,59 @@ bool debug_info_probe() {
     return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 
+// 新版 libksud late-load 会先 daemonize 再异步执行阶段脚本与末尾的 am force-stop；
+// 在返回前等待该后台进程结束，避免它晚于 root-mgr.ps1 把刚拉起的 Manager 杀掉。
+bool late_load_daemon_running() {
+    DIR *d = opendir("/proc");
+    if (!d) return false;
+    bool running = false;
+    struct dirent *e;
+    while ((e = readdir(d)) != nullptr) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        char path[64];
+        snprintf(path, sizeof(path), "/proc/%s/cmdline", e->d_name);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        char buf[512];
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n <= 0) continue;
+        bool has_libksud = false, has_late_load = false;
+        ssize_t pos = 0;
+        while (pos < n) {
+            const char *arg = buf + pos;
+            size_t len = strnlen(arg, (size_t)(n - pos));
+            if (len > 0) {
+                if (strcmp(arg, "libksud.so") == 0 || strstr(arg, "libksud.so") != nullptr)
+                    has_libksud = true;
+                if (strcmp(arg, "late-load") == 0)
+                    has_late_load = true;
+            }
+            pos += (ssize_t)len + 1;
+        }
+        if (has_libksud && has_late_load) {
+            running = true;
+            break;
+        }
+    }
+    closedir(d);
+    return running;
+}
+
+void wait_late_load_daemon_exit(int timeout_ms) {
+    int waited = 0;
+    while (waited < timeout_ms && late_load_daemon_running()) {
+        usleep(200000);
+        waited += 200;
+    }
+    if (waited > 0) {
+        if (late_load_daemon_running())
+            ml("提示：libksud late-load 后台进程 %dms 后仍在运行，继续后续步骤", waited);
+        else
+            ml("libksud late-load 后台进程已退出 (waited %dms)", waited);
+    }
+}
+
 bool late_load_stage() {
     int lf = open(g_late_log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     fflush(stdout);
@@ -397,6 +450,7 @@ bool late_load_stage() {
     for (int i = 0; i < 30; i++) {
         if (access(P_KSUD_DEBUG, X_OK) == 0 && debug_info_probe()) {
             ml("ksud debug info OK (late-load ready)");
+            wait_late_load_daemon_exit(15000);
             return true;
         }
         sleep(1);
