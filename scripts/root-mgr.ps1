@@ -1,8 +1,8 @@
 #!/usr/bin/env pwsh
 # XYAO-W00 root 权限管理器（BakaSU late-load）一次性运行脚本
-# 用法: pwsh -File .\scripts\root-mgr.ps1 [-Serial 序列号] [-KeepLeak]
+# 用法: pwsh -File .\scripts\root-mgr.ps1 [-Serial 序列号] [-KeepLeak] [-SkipSoftReboot]
 # 同 boot 只允许触发一次 exploit；失败/成功后都不要在同一 boot 重试。
-param([string]$Serial = '', [switch]$KeepLeak, [string]$ExtraEnv = '', [string]$BinPath = '')
+param([string]$Serial = '', [switch]$KeepLeak, [switch]$SkipSoftReboot, [string]$ExtraEnv = '', [string]$BinPath = '')
 chcp 65001 | Out-Null
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -199,7 +199,43 @@ Write-Host "[+] root manager setup READY -- log: $log"
 Mark-Stage 'exploit_and_manager'
 $exploitSecs = $script:stageWatch.Elapsed.TotalSeconds - $prepSecs
 
-# overlay 变化后重启 Manager，让它重新走 zygote 的 FD 注入路径。
+# late-load 不会执行模块的 post-fs-data.sh 也不会重启 zygote，Zygisk Next / LSPosed 需经一次 soft-reboot 生效。
+$softRebootSecs = 0.0
+if ($SkipSoftReboot) {
+    Write-Host '[*] -SkipSoftReboot：跳过 ksud soft-reboot（Zygisk Next / LSPosed 模块需手动软重启后生效）'
+} else {
+    $srStartSecs = $script:stageWatch.Elapsed.TotalSeconds
+    $oldZygoteRaw = (& adb @adbArgs shell 'pidof zygote64' 2>$null | Out-String).Trim()
+    $oldZygote = (@($oldZygoteRaw -split '\s+' | Where-Object { $_ -match '^\d+$' }) | Select-Object -First 1)
+    Write-Host "[*] 执行 ksud soft-reboot 以激活 Zygisk/模块（old zygote64=$oldZygote）..."
+    $srOut = (& adb @adbArgs shell "/system/bin/su -c '/data/adb/ksud soft-reboot'" 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { Fail "ksud soft-reboot 触发失败 (exit=$LASTEXITCODE): $srOut" }
+    $srDeadline = (Get-Date).AddSeconds(120)
+    $seenZero = $false
+    $newZygote = ''
+    $bc = ''
+    while ($true) {
+        $bc = (& adb @adbArgs shell 'getprop sys.boot_completed' 2>$null | Out-String).Trim()
+        $zRaw = (& adb @adbArgs shell 'pidof zygote64' 2>$null | Out-String).Trim()
+        $z = (@($zRaw -split '\s+' | Where-Object { $_ -match '^\d+$' }) | Select-Object -First 1)
+        if ($bc -eq '0') { $seenZero = $true }
+        # 以新 zygote64 PID 且 sys.boot_completed 回到 1 为准；若触发前未读到旧 PID，则要求先观察到 0 再回到 1。
+        $zygoteChanged = if ($oldZygote) { $z -and ($z -ne $oldZygote) } else { $seenZero -and [bool]$z }
+        if ($zygoteChanged -and ($bc -eq '1')) {
+            $newZygote = $z
+            break
+        }
+        if ((Get-Date) -gt $srDeadline) {
+            Fail "ksud soft-reboot 未在 120 秒内完成（oldZygote=$oldZygote, curZygote=$z, boot_completed=$bc, seenZero=$seenZero）"
+        }
+        Start-Sleep -Seconds 1
+    }
+    $softRebootSecs = $script:stageWatch.Elapsed.TotalSeconds - $srStartSecs
+    Write-Host ("[+] soft-reboot 完成: zygote64 {0} -> {1}, waited {2:F2}s" -f $oldZygote, $newZygote, $softRebootSecs)
+    Mark-Stage 'soft_reboot'
+}
+
+# overlay/soft-reboot 后重启 Manager，让它重新走 zygote 的 FD 注入路径。
 & adb @adbArgs shell "am force-stop $pkg" | Out-Null
 $startOut = (& adb @adbArgs shell ("am start -n " + $pkg + "/org.bakasu.bakasu.ui.MainActivity") 2>&1 | Out-String).Trim()
 Write-Host "[*] Manager start: $startOut"
@@ -233,5 +269,5 @@ $verifyStartSecs = $script:stageWatch.Elapsed.TotalSeconds
 $verifyCode = $LASTEXITCODE
 Mark-Stage 'verify'
 $totalSecs = $script:stageWatch.Elapsed.TotalSeconds
-Write-Host ('[summary] 准备 {0:F2}s | 提权 {1:F2}s | 验证 {2:F2}s | 总计 {3:F2}s' -f $prepSecs, $exploitSecs, ($totalSecs - $verifyStartSecs), $totalSecs)
+Write-Host ('[summary] 准备 {0:F2}s | 提权 {1:F2}s | 软重启 {2:F2}s | 验证 {3:F2}s | 总计 {4:F2}s' -f $prepSecs, $exploitSecs, $softRebootSecs, ($totalSecs - $verifyStartSecs), $totalSecs)
 exit $verifyCode

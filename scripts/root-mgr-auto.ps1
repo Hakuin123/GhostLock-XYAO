@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 # XYAO-W00 root manager 无人值守循环：失败后等待设备自动重启（新的 boot_id）再试，直到成功。
 # 同 boot 绝不再触发 exploit；只会在 boot_id 改变后进入下一轮。
-param([string]$Serial = '', [string]$ExtraEnv = '', [string]$BinPath = '')
+param([string]$Serial = '', [switch]$SkipSoftReboot, [string]$ExtraEnv = '', [string]$BinPath = '')
 chcp 65001 | Out-Null
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -61,6 +61,7 @@ while ($true) {
     Write-Host ''
     Write-Host "[auto] ===== attempt $attempt  boot=$boot  extra=[$ExtraEnv]  $(Get-Date -Format o) ====="
     $rmArgs = @('-NoProfile', '-File', $script, '-Serial', $Serial, '-ExtraEnv', $ExtraEnv)
+    if ($SkipSoftReboot) { $rmArgs += '-SkipSoftReboot' }
     if ($BinPath) { $rmArgs += @('-BinPath', $BinPath) }
     $attemptOutput = (& pwsh @rmArgs 2>&1 | Tee-Object -FilePath $log | Out-String)
     Write-Host $attemptOutput
