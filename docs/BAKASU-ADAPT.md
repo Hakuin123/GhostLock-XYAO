@@ -39,7 +39,8 @@
 ```powershell
 pwsh -NoProfile -File .\build.ps1 -OutName xyaw00-root-mgr
 python .\scripts\verify_assets.py
-pwsh -NoProfile -File .\scripts\root-mgr.ps1
+pwsh -NoProfile -File .\scripts\root-mgr.ps1               # 默认挂载 /system/bin overlay
+pwsh -NoProfile -File .\scripts\root-mgr.ps1 -NoSuOverlay  # 可选：跳过 /system/bin overlay，仅放 /data/local/tmp/xyao-su
 ```
 
 `root-mgr.ps1` 默认启用分核与消费窗口静默（consumer CPU 4、waiter CPU 8，源码中的默认值），运行前会检查 `Cpus_allowed_list` 含 4/8。
@@ -73,7 +74,9 @@ adb shell "/system/bin/su -c id"
    - 读取并校验 `selinux_state->policy`（需等于白名单 permissive 副本 `init_thread_union + 0x100 + slide`）与 `selinux_state->avc`（内核指针）。
    - 签名窗口加载 KO：8 字节读改写将 `sig_enforce` 最低字节置 0，同时 fork guardian 子进程监听管道（父进程异常退出时兜底恢复为 1）；fork + exec `libksud.so insmod`，轮询 `/proc/modules` 直到 `kernelsu` 进入 `Live`，立刻恢复 `sig_enforce=1` 并回读验证，通知 guardian 退出。
    - late-load：以 root 运行 `libksud.so late-load --allow-shell --package-name com.resukisu.resukisu`，轮询 `/data/adb/ksud debug info` 返回 0，并等待后台 `late-load` daemon 退出（上限 15s）以避免末尾 `am force-stop` 与后续 Manager 启动竞态。
-   - 临时 `su` overlay：在 `/mnt/xyaw00-su-overlay/{upper,work,merged}` 复制 `/system/bin` 属主与权限、放入 `upper/su`（`0:0 0755`），并用 `setxattr` 把 `upper` 目录与 `upper/su` 均标为 `u:object_r:system_file:s0`（避免 `netd` 等 Enforcing 进程访问 `/system/bin` 撞到 `tmpfs` 标签，以及普通 App 执行 `su` 撞到 `appdomain_tmpfs`）；挂载 overlay 到 `merged`，用 `uid=2000` 子进程试跑 `merged/sh -c id` 验证普通 shell 可遍历性，再 `mount --bind merged /system/bin`。
+   - 临时 `su` overlay（默认）/ 受控路径 `su`（`XYAO_NO_SU_OVERLAY=1`）：
+     - 默认模式：在 `/mnt/xyaw00-su-overlay/{upper,work,merged}` 复制 `/system/bin` 属主与权限、放入 `upper/su`（`0:0 0755`），并用 `setxattr` 把 `upper` 目录与 `upper/su` 均标为 `u:object_r:system_file:s0`（避免 `netd` 等 Enforcing 进程访问 `/system/bin` 撞到 `tmpfs` 标签，以及普通 App 执行 `su` 撞到 `appdomain_tmpfs`）；挂载 overlay 到 `merged`，用 `uid=2000` 子进程试跑 `merged/sh -c id` 验证普通 shell 可遍历性，再 `mount --bind merged /system/bin`。
+     - 无全局 overlay 模式（`-NoSuOverlay` / `XYAO_NO_SU_OVERLAY=1`）：完全跳过 `/mnt/xyaw00-su-overlay` 与 `/system/bin` bind 挂载，仅将 `su` shim 部署至 `/data/local/tmp/xyao-su`（`0:2000 0750`），供 `root` 与 `adb shell` 调用，普通 App 同时受 SELinux（`shell_data_file`）与 Unix DAC 隔离而不可见；如需在设备端脱离电脑按需临时开关全局 `/system/bin/su`，可运行 `python scripts/build-su-toggle-module.py` 生成标准 KernelSU 模块 `bin/xyao-su-toggle.zip` 并刷入管理器，在模块卡片点击「操作（Action）」一键挂载/懒卸载。
 3. **收尾与常驻**：默认执行 `Prim2::cleanup_leak()`（无需 `XYAO_KEEP_LEAK=1`），`exec --verify` 完成权限自检后拉起 `@xyao-rootshell` daemon。
 
 ### 2.4 复核项与持久化边界

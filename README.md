@@ -48,10 +48,11 @@ pwsh -File .\scripts\poc-shell.ps1
 
 **选项 C（可选）：接入 BakaSU late-load root 权限管理器**
 ```powershell
-pwsh -NoProfile -File .\scripts\root-mgr.ps1
+pwsh -NoProfile -File .\scripts\root-mgr.ps1               # 默认：挂载临时 /system/bin overlay 暴露 /system/bin/su
+pwsh -NoProfile -File .\scripts\root-mgr.ps1 -NoSuOverlay  # 无全局 overlay：不改 /system/bin，仅放受控 /data/local/tmp/xyao-su
 ```
 > 命令行用法参见：[docs/XYAO-W00-ROOT-FLOW.md#9.4](docs/XYAO-W00-ROOT-FLOW.md#94-可选bakaSU-late-load-root-管理器)
-- **成功表现**：`XYAO_ROOT_MGR: READY` → `XYAO_POC_CHECK: PASS` → `[persist] daemon pid N` → `XYAO_ROOT_MGR_VERIFY: PASS (...)`；成功后可用 `pwsh -NoProfile -File .\scripts\verify-root-mgr.ps1` 与 `adb shell '/system/bin/su -c id'` 复核。
+- **成功表现**：`XYAO_ROOT_MGR: READY` → `XYAO_POC_CHECK: PASS` → `[persist] daemon pid N` → `XYAO_ROOT_MGR_VERIFY: PASS (...)`；成功后可用 `pwsh -NoProfile -File .\scripts\verify-root-mgr.ps1` 与 `adb shell '/system/bin/su -c id'` 复核（若使用了 `-NoSuOverlay`，复核命令加 `-NoSuOverlay`，ADB 侧改用 `adb shell '/data/local/tmp/xyao-su -c id'`）。
 - 该模式在第 8 步（默认 cleanup 之前）加载经 XYAO HKIP 适配的 BakaSU v1.0.0（35341 / UAPI 7）LKM、运行 `late-load` 并经本 boot 临时 overlay 提供 `/system/bin/su`（仅本 boot 有效、非开机自启）；选型、完整流程、HKIP 适配与实机回归详见 [docs/BAKASU-ADAPT.md](docs/BAKASU-ADAPT.md)。
 
 ### 第 3 步：连入 root shell（仅选项 B 需要）

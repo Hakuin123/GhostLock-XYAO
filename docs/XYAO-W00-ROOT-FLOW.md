@@ -372,7 +372,7 @@ dup2 到 0/1/2 → setgid(0); setuid(0) → execve("/system/bin/sh","sh","-i")�
 
 #### 9.4.1 **命令行用法**
 
-- 语法：`pwsh -NoProfile -File .\scripts\root-mgr.ps1 [-Serial <序列号>] [-KeepLeak] [-SkipSoftReboot] [-ExtraEnv '<KEY=VALUE ...>'] [-BinPath <路径>]`
+- 语法：`pwsh -NoProfile -File .\scripts\root-mgr.ps1 [-Serial <序列号>] [-KeepLeak] [-SkipSoftReboot] [-NoSuOverlay] [-ExtraEnv '<KEY=VALUE ...>'] [-BinPath <路径>]`
 - 默认（无参数）：`pwsh -NoProfile -File .\scripts\root-mgr.ps1`（自动选唯一设备、默认执行 cleanup、就绪后自动执行 `ksud soft-reboot`、不追加环境变量、使用 `bin\xyaw00-root-mgr`；运行前校验 `Cpus_allowed_list` 含 CPU 4 和 8）
 
 | 参数                          | 默认值                                                            | 作用                                                                                                                                               |
@@ -380,6 +380,7 @@ dup2 到 0/1/2 → setgid(0); setuid(0) → execve("/system/bin/sh","sh","-i")�
 | `-Serial <序列号>`            | 空（读取 `$env:ANDROID_SERIAL`，仍为空时由 `adb` 自动选唯一设备） | 指定 adb 设备序列号                                                                                                                                |
 | `-KeepLeak`                   | 关闭（`$false`）                                                  | **存在安全风险**：设置 `XYAO_KEEP_LEAK=1`，跳过 `cleanup_leak()`，保留 `0666` 内核写通道到重启，仅供调试使用                                       |
 | `-SkipSoftReboot`             | 关闭（`$false`）                                                  | 跳过 `XYAO_ROOT_MGR: READY` 后的默认 `ksud soft-reboot`；跳过后 Zygisk Next / LSPosed 等依赖 `post-fs-data` 与 `zygote` 重启的模块需手动软重启生效 |
+| `-NoSuOverlay`                | 关闭（`$false`）                                                  | 设置 `XYAO_NO_SU_OVERLAY=1`，跳过 `/system/bin` 临时 overlay，仅在 `/data/local/tmp/xyao-su`（`0:2000 0750`）部署受控 `su`，并透传 `-NoSuOverlay` 给复核脚本（不可通过 `-ExtraEnv` 覆写） |
 | `-ExtraEnv '<KEY=VALUE ...>'` | 空                                                                | 追加设备端环境变量到 exploit 命令前，例如 `-ExtraEnv 'XYAO_STRICT_MODULES=1'`（模块预检严格模式；默认 `/data/adb/modules` 非空时只提醒并继续）     |
 | `-BinPath <路径>`             | `bin\xyaw00-root-mgr`                                             | 指定要推送执行的 root-mgr 二进制路径                                                                                                               |
 

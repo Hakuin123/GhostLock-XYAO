@@ -1,8 +1,8 @@
 #!/usr/bin/env pwsh
 # XYAO-W00 root 权限管理器（BakaSU late-load）一次性运行脚本
-# 用法: pwsh -File .\scripts\root-mgr.ps1 [-Serial 序列号] [-KeepLeak] [-SkipSoftReboot]
+# 用法: pwsh -File .\scripts\root-mgr.ps1 [-Serial 序列号] [-KeepLeak] [-SkipSoftReboot] [-NoSuOverlay]
 # 同 boot 只允许触发一次 exploit；失败/成功后都不要在同一 boot 重试。
-param([string]$Serial = '', [switch]$KeepLeak, [switch]$SkipSoftReboot, [string]$ExtraEnv = '', [string]$BinPath = '')
+param([string]$Serial = '', [switch]$KeepLeak, [switch]$SkipSoftReboot, [switch]$NoSuOverlay, [string]$ExtraEnv = '', [string]$BinPath = '')
 chcp 65001 | Out-Null
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -30,6 +30,11 @@ if (-not $Serial) { $Serial = $env:ANDROID_SERIAL }
 $adbArgs = @(); if ($Serial) { $adbArgs = @('-s', $Serial) }
 
 function Fail([string]$msg, [int]$code = 1) { Write-Host "[-] $msg"; exit $code }
+
+# 模式类开关由脚本参数统一控制，禁止经 -ExtraEnv 注入 XYAO_NO_SU_OVERLAY 造成宿主机与设备端模式不一致。
+if ($ExtraEnv -match '(^|\s)XYAO_NO_SU_OVERLAY=') {
+    Fail '请使用 -NoSuOverlay 开关，不要在 -ExtraEnv 中传入 XYAO_NO_SU_OVERLAY（避免宿主机与设备端模式不一致）'
+}
 
 # 本地 BakaSU 资产校验统一走 verify_assets.py；哈希唯一来源是 assets/bakasu/manifest.json。
 $verifyAssets = Join-Path $PSScriptRoot 'verify_assets.py'
@@ -184,9 +189,11 @@ Set-Content -LiteralPath $stateFile -Value $bootId -Encoding ascii
 $ts = Get-Date -Format 'yyyyMMdd-HHmmss'
 $log = Join-Path $logdir "root-mgr-$ts.log"
 $kl = if ($KeepLeak) { 'XYAO_KEEP_LEAK=1 ' } else { '' }
+$noOv = if ($NoSuOverlay) { 'XYAO_NO_SU_OVERLAY=1 ' } else { '' }
 $extra = if ($ExtraEnv) { $ExtraEnv.Trim() + ' ' } else { '' }
 if ($extra) { Write-Host "[*] extra device env: $($ExtraEnv.Trim())" }
-$cmd = $kl + $extra + "XYAO_ROOT_MGR=1 XYAO_MGR_DIR=$mgrDir SLIDE=0x$slide /data/local/tmp/xyaw00-root-mgr"
+if ($NoSuOverlay) { Write-Host '[*] -NoSuOverlay：跳过 /system/bin overlay，仅部署受控路径 /data/local/tmp/xyao-su' }
+$cmd = $kl + $extra + $noOv + "XYAO_ROOT_MGR=1 XYAO_MGR_DIR=$mgrDir SLIDE=0x$slide /data/local/tmp/xyaw00-root-mgr"
 Write-Host '[*] 跑 XYAO_ROOT_MGR=1（一次 exploit）...'
 $out = (& adb @adbArgs shell $cmd 2>&1 | Out-String)
 $out | Set-Content -LiteralPath $log -Encoding utf8
@@ -207,8 +214,9 @@ if ($SkipSoftReboot) {
     $srStartSecs = $script:stageWatch.Elapsed.TotalSeconds
     $oldZygoteRaw = (& adb @adbArgs shell 'pidof zygote64' 2>$null | Out-String).Trim()
     $oldZygote = (@($oldZygoteRaw -split '\s+' | Where-Object { $_ -match '^\d+$' }) | Select-Object -First 1)
+    $suBin = if ($NoSuOverlay) { '/data/local/tmp/xyao-su' } else { '/system/bin/su' }
     Write-Host "[*] 执行 ksud soft-reboot 以激活 Zygisk/模块（old zygote64=$oldZygote）..."
-    $srOut = (& adb @adbArgs shell "/system/bin/su -c '/data/adb/ksud soft-reboot'" 2>&1 | Out-String).Trim()
+    $srOut = (& adb @adbArgs shell "$suBin -c '/data/adb/ksud soft-reboot'" 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) { Fail "ksud soft-reboot 触发失败 (exit=$LASTEXITCODE): $srOut" }
     $srDeadline = (Get-Date).AddSeconds(120)
     $seenZero = $false
@@ -259,6 +267,7 @@ if ($managerReady) { Write-Host "[+] Manager ready: pid=$mgrPidAfter, ksu_driver
 
 $verifyArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'verify-root-mgr.ps1'), '-Serial', $Serial, '-WaitSeconds', '0')
 if ($KeepLeak) { $verifyArgs += '-KeepLeak' }
+if ($NoSuOverlay) { $verifyArgs += '-NoSuOverlay' }
 if (-not $managerReady -and ($startOut -match 'Error' -or $mgrPidAfter -notmatch '^\d+')) {
     # 锁屏时 Manager 的 Activity/zygote 进程可能还起不来；核心 /system/bin/su 不依赖 Manager 进程。
     Write-Host '[!] Manager 未能启动（可能尚未解锁）。先验收核心链路；解锁后请重新 am start 并重跑 verify-root-mgr.ps1。'

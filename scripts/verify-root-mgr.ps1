@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 # XYAO-W00 BakaSU late-load 非破坏性复核
-# 用法: pwsh -File .\scripts\verify-root-mgr.ps1 [-Serial 序列号] [-KeepLeak] [-WaitSeconds 30]
-param([string]$Serial = '', [switch]$KeepLeak, [int]$WaitSeconds = 0, [switch]$SkipManagerCheck)
+# 用法: pwsh -File .\scripts\verify-root-mgr.ps1 [-Serial 序列号] [-KeepLeak] [-WaitSeconds 30] [-NoSuOverlay]
+param([string]$Serial = '', [switch]$KeepLeak, [int]$WaitSeconds = 0, [switch]$SkipManagerCheck, [switch]$NoSuOverlay)
 chcp 65001 | Out-Null
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -38,14 +38,36 @@ Result '普通 adb shell 仍是 uid=2000' ($idOut -match 'uid=2000\(shell\)') $i
 $modOut = (Sh 'grep "^kernelsu " /proc/modules').Trim()
 Result 'kernelsu 模块 Live' ($modOut -match '^kernelsu\s+\d+\s+\d+.*\sLive') $modOut
 
-$suHash = (Sh 'sha256sum /system/bin/su').Trim()
-Result 'su shim 哈希' ($suHash -match ('^' + $suSha)) (($suHash -split '\s+')[0])
+if ($NoSuOverlay) {
+    $privSu = '/data/local/tmp/xyao-su'
+    $suHash = (Sh "sha256sum $privSu").Trim()
+    Result '受控 su shim 哈希' ($suHash -match ('^' + $suSha)) (($suHash -split '\s+')[0])
 
-$shHash = (Sh 'sha256sum /system/bin/sh').Trim()
-Result '/system/bin/sh 基线未变' ($shHash -match ('^' + $shSha)) (($shHash -split '\s+')[0])
+    $suPerm = (Sh "stat -c '%a %u %g' $privSu").Trim()
+    Result '受控 su 权限为 750 0:2000' ($suPerm -eq '750 0 2000') $suPerm
 
-$suOut = (Sh '/system/bin/su -c id').Trim()
-Result '普通 adb shell 经 /system/bin/su 得 uid=0' ($suOut -match 'uid=0\(root\)') $suOut
+    $sysSuAbsent = (Sh 'test ! -e /system/bin/su && echo ABSENT || echo PRESENT').Trim()
+    Result '/system/bin/su 不存在（无全局 overlay）' ($sysSuAbsent -eq 'ABSENT') $sysSuAbsent
+
+    $ovAbsent = (Sh 'test ! -e /mnt/xyaw00-su-overlay && test ! -e /mnt/xyao-su-overlay && echo ABSENT || echo PRESENT').Trim()
+    $ovMountCnt = (Sh 'grep -Ec "xyaw00-su-overlay|xyao-su-overlay" /proc/self/mountinfo || true').Trim()
+    Result '无临时 su overlay 目录与挂载' (($ovAbsent -eq 'ABSENT') -and ($ovMountCnt -eq '0')) "dir=$ovAbsent mounts=$ovMountCnt"
+
+    $shHash = (Sh 'sha256sum /system/bin/sh').Trim()
+    Result '/system/bin/sh 基线未变' ($shHash -match ('^' + $shSha)) (($shHash -split '\s+')[0])
+
+    $suOut = (Sh "$privSu -c id").Trim()
+    Result '普通 adb shell 经受控 su 得 uid=0' ($suOut -match 'uid=0\(root\)') $suOut
+} else {
+    $suHash = (Sh 'sha256sum /system/bin/su').Trim()
+    Result 'su shim 哈希' ($suHash -match ('^' + $suSha)) (($suHash -split '\s+')[0])
+
+    $shHash = (Sh 'sha256sum /system/bin/sh').Trim()
+    Result '/system/bin/sh 基线未变' ($shHash -match ('^' + $shSha)) (($shHash -split '\s+')[0])
+
+    $suOut = (Sh '/system/bin/su -c id').Trim()
+    Result '普通 adb shell 经 /system/bin/su 得 uid=0' ($suOut -match 'uid=0\(root\)') $suOut
+}
 
 $rootId = (RootSh 'id').Trim()
 Result 'PoC root daemon 仍可用' ($rootId -match 'uid=0\(root\)') (($rootId -split '\r?\n' | Select-Object -Last 1))
@@ -82,9 +104,15 @@ Result 'Manager 运行' ([bool]$mgrPid) "pid=$mgrPid"
 Result 'Manager 持有 [ksu_driver] FD' ($fdOut -match 'ksu_driver') $(if ($fdOut -match 'ksu_driver') { 'anon_inode:[ksu_driver]' } else { '' })
 }
 
-$initView = RootSh 'sha256sum /proc/1/root/system/bin/su /proc/1/root/system/bin/sh'
-$initOk = ($initView -match $suSha) -and ($initView -match $shSha)
-Result 'init 挂载视图也看到 su shim 与原 sh' $initOk ''
+if ($NoSuOverlay) {
+    $initView = RootSh 'test ! -e /proc/1/root/system/bin/su && sha256sum /proc/1/root/system/bin/sh'
+    $initOk = $initView -match $shSha
+    Result 'init 挂载视图无 /system/bin/su 且原 sh 未变' $initOk ''
+} else {
+    $initView = RootSh 'sha256sum /proc/1/root/system/bin/su /proc/1/root/system/bin/sh'
+    $initOk = ($initView -match $suSha) -and ($initView -match $shSha)
+    Result 'init 挂载视图也看到 su shim 与原 sh' $initOk ''
+}
 
 $enforce = (Sh 'getenforce').Trim()
 Write-Host "[*] getenforce = $enforce（内存 permissive policy 下仍可能显示 Enforcing）"

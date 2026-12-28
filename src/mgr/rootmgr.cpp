@@ -44,8 +44,14 @@ bool init_mgr_paths() {
     return true;
 }
 constexpr const char *P_OVERLAY = "/mnt/xyaw00-su-overlay";
+constexpr const char *P_PRIVATE_SU = "/data/local/tmp/xyao-su";
 constexpr const char *MGR_PACKAGE = "com.resukisu.resukisu";
 constexpr const char *P_KSUD_DEBUG = "/data/adb/ksud";
+
+bool no_su_overlay_enabled() {
+    const char *v = getenv("XYAO_NO_SU_OVERLAY");
+    return v && v[0] != '\0' && strcmp(v, "0") != 0;
+}
 
 // XYAO 104.2.0.251 的链接地址（symbols.kallsyms）。运行时还需加 slide 与 SHIFT_ALL。
 constexpr unsigned long LINK_SIG_ENFORCE_XYAO = 0xffffffc01333f0e8UL;
@@ -580,6 +586,34 @@ bool setup_su_overlay() {
     return true;
 }
 
+// 无全局 overlay 模式：不改 /system/bin 挂载，仅在 /data/local/tmp 放置 root:shell 0750 的受控 su。
+// 普通 App 同时受 SELinux（shell_data_file）与 Unix DAC（other=0）双重隔离，无法访问该路径。
+bool setup_private_su() {
+    if (unlink(P_PRIVATE_SU) != 0 && errno != ENOENT) {
+        ml("清理旧受控 su %s 失败: %s", P_PRIVATE_SU, strerror(errno));
+        return false;
+    }
+    if (!copy_file_owned(g_su.c_str(), P_PRIVATE_SU, 0750)) {
+        ml("复制 su shim 到 %s 失败: %s", P_PRIVATE_SU, strerror(errno));
+        return false;
+    }
+    if (chown(P_PRIVATE_SU, 0, 2000) != 0 || chmod(P_PRIVATE_SU, 0750) != 0) {
+        ml("设置 %s 属主/权限 (0:2000 0750) 失败: %s", P_PRIVATE_SU, strerror(errno));
+        unlink(P_PRIVATE_SU);
+        return false;
+    }
+    struct stat st;
+    if (lstat(P_PRIVATE_SU, &st) != 0 || !S_ISREG(st.st_mode) ||
+        (unsigned long long)st.st_size != SU_SIZE ||
+        st.st_uid != 0 || st.st_gid != 2000 || (st.st_mode & 07777) != 0750) {
+        ml("受控 su %s 校验失败", P_PRIVATE_SU);
+        unlink(P_PRIVATE_SU);
+        return false;
+    }
+    ml("su overlay skipped (XYAO_NO_SU_OVERLAY=1); private su active: %s (0:2000 0750)", P_PRIVATE_SU);
+    return true;
+}
+
 } // namespace
 
 int xyao_root_mgr_setup() {
@@ -616,8 +650,21 @@ int xyao_root_mgr_setup() {
     ml("borrowed policy=0x%lx avc=0x%lx", policy, avc);
     if (!load_module(policy, avc)) { printf("XYAO_ROOT_MGR: FAIL (module load)\n"); return 1; }
     if (!late_load_stage()) { printf("XYAO_ROOT_MGR: FAIL (late-load)\n"); return 1; }
-    if (!setup_su_overlay()) { printf("XYAO_ROOT_MGR: FAIL (su overlay)\n"); return 1; }
-    printf("XYAO_ROOT_MGR: READY (module=Live, late_load=ok, su_overlay=ok)\n");
+    if (no_su_overlay_enabled()) {
+        if (!setup_private_su()) { printf("XYAO_ROOT_MGR: FAIL (private su)\n"); return 1; }
+        printf("XYAO_ROOT_MGR: READY (module=Live, late_load=ok, su_overlay=skipped)\n");
+    } else {
+        // 切回默认 overlay 模式时清理先前 -NoSuOverlay 留在持久化 /data/local/tmp 的私有 su。
+        if (unlink(P_PRIVATE_SU) == 0) {
+            ml("已清理历史受控 su: %s", P_PRIVATE_SU);
+        } else if (errno != ENOENT) {
+            ml("清理历史受控 su %s 失败: %s", P_PRIVATE_SU, strerror(errno));
+            printf("XYAO_ROOT_MGR: FAIL (cleanup private su)\n");
+            return 1;
+        }
+        if (!setup_su_overlay()) { printf("XYAO_ROOT_MGR: FAIL (su overlay)\n"); return 1; }
+        printf("XYAO_ROOT_MGR: READY (module=Live, late_load=ok, su_overlay=ok)\n");
+    }
     fflush(stdout);
     return 0;
 }

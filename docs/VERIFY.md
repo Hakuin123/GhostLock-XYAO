@@ -130,4 +130,10 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
     pwsh -NoProfile -File .\scripts\verify-root-mgr.ps1
     adb shell '/system/bin/su -c id'
 
-`root-mgr.ps1` 负责本地资产校验（依据 `assets/bakasu/manifest.json`）、预装 Manager、增量推送与一次性 exploit，并在 `cleanup_leak()` 之前完成 LKM 加载、late-load 与临时 `su` overlay；`verify-root-mgr.ps1` 独立核验普通 shell `uid=2000`、`kernelsu` Live、`/system/bin/su` 与 `/system/bin/sh` 校验值、`/system/bin/su -c id`、`ksud debug info`、Manager `[ksu_driver]` FD、init 挂载视图及 cleanup 后 sysctl（完整通过共 18 项，末尾输出 `XYAO_ROOT_MGR_VERIFY: PASS (...)`）。完整流程、HKIP 适配与 2026-12-20 实机回归证据见 [docs/BAKASU-ADAPT.md](BAKASU-ADAPT.md)。
+若使用无全局 overlay 模式（`-NoSuOverlay`），则对应执行：
+
+    pwsh -NoProfile -File .\scripts\root-mgr.ps1 -NoSuOverlay
+    pwsh -NoProfile -File .\scripts\verify-root-mgr.ps1 -NoSuOverlay
+    adb shell '/data/local/tmp/xyao-su -c id'
+
+`root-mgr.ps1` 负责本地资产校验（依据 `assets/bakasu/manifest.json`）、预装 Manager、增量推送与一次性 exploit，并在 `cleanup_leak()` 之前完成 LKM 加载、late-load 与临时 `su` overlay（或 `-NoSuOverlay` 下的受控 `/data/local/tmp/xyao-su`）；`verify-root-mgr.ps1` 独立核验普通 shell `uid=2000`、`kernelsu` Live、`su` shim 与 `/system/bin/sh` 校验值、普通 shell 提权、`ksud debug info`、Manager `[ksu_driver]` FD、init 挂载视图及 cleanup 后 sysctl（默认模式完整通过共 18 项，`-NoSuOverlay` 模式额外校验无 `/system/bin/su` 与零 overlay 挂载，完整通过共 21 项，末尾输出 `XYAO_ROOT_MGR_VERIFY: PASS (...)`）。完整流程、HKIP 适配与实机回归证据见 [docs/BAKASU-ADAPT.md](BAKASU-ADAPT.md)。
