@@ -78,7 +78,7 @@ pwsh -File .\scripts\poc-shell-client.ps1             # 进入交互式 root she
 ## 安全风险说明
 
 - **内核写通道默认会收尾**：流程中途 `/proc/sys/vm/user_reserve_kbytes` 等会短暂变成 `0666`（任何本地进程可写）→ PoC 第 8 步默认 `cleanup_leak()` 把 mode 等还原（0644），user/admin 两个表恢复原值；只剩 tcp_mem 的 data 指针没还原完（0644 可读，只读泄漏）。`-KeepLeak` / `XYAO_KEEP_LEAK=1` 可跳过清理（调试用，会把旧状态保留到重启）。
-- **SELinux 仅内存绕过**：`SELinux`（Android 系统级强制访问控制机制）只是在内存中被替换成全放行副本，用 `getenforce` 查看仍会显示 `Enforcing`。完成调试后建议重启设备以消除暴露面，所有风险自担。
+- **SELinux 仅内存白名单绕过**：`SELinux`（Android 系统级强制访问控制机制）只是在内存中被替换为**仅白名单域 permissive** 的策略副本（默认仅放行 `shell`、`init`、`zygote`、`system_server`、`installd`，见 `src/selinux/permissive_types.h`），普通 App（`untrusted_app`）与 `netd` 等域仍按原厂策略 Enforcing；用 `getenforce` 查看仍会显示 `Enforcing`。该编号表绑定本机固件策略；运行期只校验 `policyvers=33`，不校验 type 编号，换固件或同版本不同构建必须重新生成并实机核对；完成调试后建议重启设备以消除暴露面，所有风险自担。
 
 ## 深入了解与工作区目录
 

@@ -11,7 +11,7 @@
 |---|---|---|
 | KernelSU 原版 | 不选 | 面向 GKI，无 XYAO 5.10.43 现成 LKM；目标内核启用 `CONFIG_MODULE_SIG_FORCE=y`、Full LTO/CFI 与 HKIP，无实机先例。 |
 | KernelSU-Next | 不选 | 同样依赖匹配的内核模块，无 XYAO/HarmonyOS 4.2 可用产物。 |
-| **BakaSU late-load** | **选用** | 同 SoC（Kirin 9000S）的 ALN v7 已有跑通链路：LKM + `libksud.so` + Manager APK + `su` shim；借用 exploit 的 permissive policy，不复制 policydb、不改 syscall table、不写系统分区。 |
+| **BakaSU late-load** | **选用** | 同 SoC（Kirin 9000S）的 ALN v7 已有跑通链路：LKM + `libksud.so` + Manager APK + `su` shim；借用 exploit 的内存策略副本（仅白名单域 permissive，默认 `shell`/`init`/`zygote`/`system_server`/`installd`），不复制 policydb、不改 syscall table、不写系统分区。 |
 | 自研用户态 su daemon | 备选 | 不加载 ko、风险最低，但缺少成熟的 Manager 与授权模型。 |
 
 ### 运行时资产与静态核对
@@ -70,17 +70,17 @@ adb shell "/system/bin/su -c id"
 2. **step 8 管理器安装（cleanup 之前）**：
    - 核对 `$XYAO_MGR_DIR` 内 3 个文件大小并 `chown 0:0` / 收紧权限（目录 `0700`）。
    - Preflight：确认 `modules_disabled==0`、`kernelsu` 未加载、`/system/bin/su` 与 `/mnt/xyaw00-su-overlay` 不存在、`sig_enforce==1`；`/data/adb/modules` 非空时默认仅打印提示并继续（设置 `XYAO_STRICT_MODULES=1` 才拒绝）。
-   - 读取并校验 `selinux_state->policy`（需等于 permissive 副本 `init_thread_union + 0x100 + slide`）与 `selinux_state->avc`（内核指针）。
+   - 读取并校验 `selinux_state->policy`（需等于白名单 permissive 副本 `init_thread_union + 0x100 + slide`）与 `selinux_state->avc`（内核指针）。
    - 签名窗口加载 KO：8 字节读改写将 `sig_enforce` 最低字节置 0，同时 fork guardian 子进程监听管道（父进程异常退出时兜底恢复为 1）；fork + exec `libksud.so insmod`，轮询 `/proc/modules` 直到 `kernelsu` 进入 `Live`，立刻恢复 `sig_enforce=1` 并回读验证，通知 guardian 退出。
    - late-load：以 root 运行 `libksud.so late-load --allow-shell --package-name com.resukisu.resukisu`，轮询 `/data/adb/ksud debug info` 返回 0，并等待后台 `late-load` daemon 退出（上限 15s）以避免末尾 `am force-stop` 与后续 Manager 启动竞态。
-   - 临时 `su` overlay：在 `/mnt/xyaw00-su-overlay/{upper,work,merged}` 复制 `/system/bin` 属主与权限、放入 `upper/su`（`0:0 0755`），挂载 overlay 到 `merged`；用 `uid=2000` 子进程试跑 `merged/sh -c id` 验证普通 shell 可遍历性，再 `mount --bind merged /system/bin`。
+   - 临时 `su` overlay：在 `/mnt/xyaw00-su-overlay/{upper,work,merged}` 复制 `/system/bin` 属主与权限、放入 `upper/su`（`0:0 0755`），并用 `setxattr` 把 `upper` 目录与 `upper/su` 均标为 `u:object_r:system_file:s0`（避免 `netd` 等 Enforcing 进程访问 `/system/bin` 撞到 `tmpfs` 标签，以及普通 App 执行 `su` 撞到 `appdomain_tmpfs`）；挂载 overlay 到 `merged`，用 `uid=2000` 子进程试跑 `merged/sh -c id` 验证普通 shell 可遍历性，再 `mount --bind merged /system/bin`。
 3. **收尾与常驻**：默认执行 `Prim2::cleanup_leak()`（无需 `XYAO_KEEP_LEAK=1`），`exec --verify` 完成权限自检后拉起 `@xyao-rootshell` daemon。
 
 ### 2.4 复核项与持久化边界
 
 `verify-root-mgr.ps1` 核验（完整通过共 18 项）：普通 adb shell 仍为 `uid=2000`、`kernelsu` Live、`/system/bin/su` 与 `/system/bin/sh` 校验值、普通 shell `/system/bin/su -c id` 返回 `uid=0`、PoC root daemon 可连、`/data/adb/ksud debug info` 为 `version=35341 / uapi_version=7 / lkm=true / late_load=true / runtime_mode=late-load`、Manager 安装路径与版本有效、Manager 进程持有 `[ksu_driver]` FD、init 挂载视图（`/proc/1/root/system/bin/`）可见 `su` 与原 `sh`，以及默认 cleanup 后三个 sysctl 权限 `644`、`user_reserve_kbytes=131072`、`admin_reserve_kbytes=8192`、`tcp_mem` 仍可读（只读残留）。
 
-**持久化边界**：BakaSU late-load 仅在本次开机周期有效。重启后 LKM、ksud、Manager `[ksu_driver]` FD、overlay、permissive policy 与 root daemon 全部复位，需重新 exploit；`/data/adb` 残留文件不代表重启后仍有 root。
+**持久化边界**：BakaSU late-load 仅在本次开机周期有效。重启后 LKM、ksud、Manager `[ksu_driver]` FD、overlay、白名单 permissive policy 与 root daemon 全部复位，需重新 exploit；`/data/adb` 残留文件不代表重启后仍有 root。
 
 ---
 
@@ -125,15 +125,18 @@ hkip_check_gid_root+0xc4/0xdc
 - **v1.0.0（35341 / UAPI 7，2026-12-27）**：
   - 候选 `7614ea03`（boot `652dfe6d…`）：加载 Live、`ksud debug info` 为 `version=35341 / uapi_version=7`；解锁后完整 `verify-root-mgr.ps1` **18/18 PASS**（Manager 持有 `[ksu_driver]` FD）；`adb install -r BakaSU.apk` 触发 `packages.list detected: 128`，无 HKIP panic，同 boot 存活。
   - 修复版 `549c15df`（boot `623a15b3…`）：核心 16/16 PASS、`wait_late_load_daemon_exit` 实测等待 `200ms` 确认后台 `late-load` 退出、`dmesg` 彻底消除 `transive domain failed` 报错，`adb install -r` 触发 `packages.list detected: 128` 仍零 HKIP panic、`su` 仍为 `uid=0`。
+- **SELinux 白名单域收敛与 Zygisk/LSPosed 回归（2026-12-28）**：
+  - 借用策略模式无法给原厂 `policydb` 打模块 `sepolicy.rule` 补丁：早期仅放行 `shell`（`1386`）时，Zygisk Next 1.5.3 注入 PID 1 `init` 报 `remote recv fd failed` 并自动写入 `disable` 禁用；对照模块 `sepolicy.rule` 后，白名单收敛为 5 个最小必需系统域：`shell`（`1386`，BakaSU 守护进程与 `su` 提权域）、`init`（`821`，Zygisk Next 注入 PID 1 必需）、`zygote`（`1459`）与 `system_server`（`1399`，Zygisk Next / LSPosed 注入依赖）、`installd`（`826`，LSPosed `dex2oat` 依赖），共占 2 个 `ebitmap_node`，所有普通 App 域（`untrusted_app*` 等）与 `netd`（`869`）保持原厂 Enforcing。
+  - 实机复测（boot `51fd1dd6…`，二进制 `8014c9c1…`）：`root-mgr.ps1` + soft-reboot 一次通过；`/system/bin`、`upper`、`merged`、`/system/bin/su` 均标为 `u:object_r:system_file:s0`；`zn-daemon`、`zn-nsdaemon-zygote*`、`zn-companion64`、`zn-zygisk-companion64`、`lspd` 全部正常在线且无 `disable`/`.abort_msg`；`untrusted_app`（UID 10242）与 Termux `untrusted_app_27`（UID 10290）对 `/proc/modules`、`/proc/kallsyms`、`/proc/net/unix`、`/sys/fs/selinux/policy` 全部返回 `EACCES`，未授权 UID 调用 `/system/bin/su` 返回 `KernelSU GRANT_ROOT rejected`（exit 126），已授权 Termux UID 成功提权。
 - **历史基线（旧 ALN v7 二进制补丁，2026-12-20，boot `dbbe96ae…`）**：18 项 PASS，uptime 354s 重装 APK 两次触发 `packages.list detected: 128` 无 HKIP panic。
 
 ### 3.4 已知风险与未验证项
 
 - **长期稳定性（未验证）**：目前仅完成单次完整 boot 的核心链路与 `packages.list` 回归，未做长时间/多场景压测。
 - **其他 HKIP 路径（推断/未验证）**：全内核扫描 `hkip_check_uid_root` 有 21 处、`hkip_check_gid_root` 有 4 处调用；BakaSU 全仓 17 处 `override_creds(ksu_cred)` 中，`sucompat` 在 borrowed-policy 下未启用，`init`/`ksud`/`su` 路径已有位图或走 `commit_creds`，但 `dynamic_manager` 的同步 `track_throne`（本流程未调用）及挂模块时的 `kernel_umount` 仍存在同类风险（推断，未实机验证）。
-- **普通第三方 App 授权（未验证）**：授权与 seccomp 缓存路径未在 XYAO 上单独验收，当前以普通 adb shell 的 `/system/bin/su -c id` 与 Manager FD 验收为准。
+- **普通第三方 App 授权（修复后）**：`permissive_map` 仅放行最小系统域白名单（`shell` / `init` / `zygote` / `system_server` / `installd`），各 App 域与 `netd` 保持 Enforcing；`/system/bin/su` 与 `upper` 目录在 overlay 中均标为 `system_file`，使 `untrusted_app` / `untrusted_app_25/_27/_29` 均可执行 shim，是否授予 root 完全由 KernelSU 的 UID 白名单决定（未授权 App 实测得到 `KernelSU GRANT_ROOT rejected`）。当前解锁态实机验收已通过完整 18/18 检查（含 Manager `[ksu_driver]` FD）。
 - **解锁态 Manager 就绪轮询（未验证）**：2026-12-23 `root-mgr.ps1` 的 pid + FD 轮询优化在锁屏测试中退回 `-SkipManagerCheck`，解锁态正向命中尚未实测。
-- **运行约束**：不要写 `/sys/fs/selinux/load` 或重载 policy；内存 permissive 副本下 `getenforce` 仍可能显示 `Enforcing`；签名窗口内 `sig_enforce=0`，异常时由 guardian 尝试恢复或随 panic 重启复位。
+- **运行约束**：不要写 `/sys/fs/selinux/load` 或重载 policy；内存白名单 permissive 副本下 `getenforce` 仍可能显示 `Enforcing`；签名窗口内 `sig_enforce=0`，异常时由 guardian 尝试恢复或随 panic 重启复位。
 
 ### 3.5 审查与复现入口
 

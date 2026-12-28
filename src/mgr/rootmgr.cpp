@@ -18,6 +18,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 namespace {
@@ -503,15 +504,27 @@ bool setup_su_overlay() {
         ml("mkdir overlay upper/work/merged 失败: %s", strerror(errno));
         return false;
     }
-    // overlay 合并目录的属性必须与 lower /system/bin 一致，否则普通 shell 不能 traverse。
+    // overlay 合并目录的属性必须与 lower /system/bin 一致，否则普通 shell 不能 traverse；
+    // 同时把 upper 目录本身与 upper/su 都标成 system_file，避免 Enforcing 进程（如 netd）
+    // 访问 /system/bin 目录时撞到 tmpfs 标签，或普通 App 执行 su 时撞到 appdomain_tmpfs。
+    constexpr char kSystemFileContext[] = "u:object_r:system_file:s0";
     if (chown(upper, lo.st_uid, lo.st_gid) != 0 || chmod(upper, lo.st_mode & 07777) != 0) {
         ml("设置 upper 属性失败: %s", strerror(errno));
+        return false;
+    }
+    if (setxattr(upper, "security.selinux", kSystemFileContext, sizeof(kSystemFileContext), 0) != 0) {
+        ml("设置 upper SELinux 标签失败: %s", strerror(errno));
         return false;
     }
     char su_dst[PATH_MAX];
     snprintf(su_dst, sizeof(su_dst), "%s/su", upper);
     if (!copy_file_owned(g_su.c_str(), su_dst, 0755)) {
         ml("复制 su shim 到 upper 失败: %s", strerror(errno));
+        return false;
+    }
+    // 标成 system_file 后各 App 域可以执行 shim，但是否真能拿到 root 仍由 KernelSU UID 白名单决定。
+    if (setxattr(su_dst, "security.selinux", kSystemFileContext, sizeof(kSystemFileContext), 0) != 0) {
+        ml("设置 su SELinux 标签失败: %s", strerror(errno));
         return false;
     }
     char opts[PATH_MAX * 3];

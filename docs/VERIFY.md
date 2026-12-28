@@ -90,6 +90,20 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
 - **PoC #2**：`poc-shell.ps1` → PASS → `[persist] daemon pid 5757` → `--client -c 'id'` → `uid=0(root) ... context=u:r:shell:s0`；
   `ps` 见 `5757 root xyaw00-poc-shell`。sh -i 的 `can't find tty fd` 警告无害。
 
+### C5. SELinux 白名单收敛与普通 App Enforcing 复核
+
+从设备 `/vendor/etc/selinux/precompiled_sepolicy`（SHA-256 `4737e4149b061cae9d787580729fc54e01b3a431b60a8de2c604e8f6c5e2cf75`，policyvers 30，`type_nprim=3816`，原厂 `permissive_map` 为空）核对并重生成 [src/selinux/permissive_types.h](../src/selinux/permissive_types.h)：
+
+    python .\scripts\extract_sepolicy_types.py .\research\precompiled_sepolicy
+
+- 预期输出：`shell=1386`、`init=821`、`zygote=1459`、`system_server=1399`、`installd=826`、`untrusted_app=1420`、`netd=869`。
+- 交叉佐证：用设备 `/system/bin/secilc -c 32` 以平台 31.0 CIL 重编的 v32 策略对比原厂 v30，`type < 2094` 的 2093 个编号完全一致，上述全部目标域均落在稳定前缀内。
+- 注意 `/sys/fs/selinux/policyvers` 返回 `33` 是内核 `POLICYDB_VERSION_MAX` 上限而非加载策略文件版本；运行期仅能挡住不同代际内核，换固件必须重新提取编号表并实机核对。
+- 实机核对（`root-mgr.ps1` 含 soft-reboot 后）：
+  - `ls -ldZ /system/bin /mnt/xyaw00-su-overlay/upper /mnt/xyaw00-su-overlay/merged /system/bin/su` 均应为 `u:object_r:system_file:s0`；
+  - `ps -AZ` 可见 `zn-daemon`、`zn-nsdaemon-zygote*`、`zn-companion64`、`lspd` 在线，且 `/data/adb/modules/zygisksu/disable` 与 `/data/adb/zygisksu/.abort_msg` 不存在；
+  - 使用 `research/app_scope_probe.c` 编译探针以 `untrusted_app`（如 UID 10242）直接切换 `/proc/self/attr/current` 探测：`/proc/modules`、`/proc/kallsyms`、`/proc/net/unix`、`/sys/fs/selinux/policy` 均应返回 `errno=13 (Permission denied)`，未授权 UID 执行 `/system/bin/su` 返回 `KernelSU GRANT_ROOT rejected`（exit 126）。
+
 ## D. 哪些是推断/假设
 
 - **H1（do_notify_resume 踩 waiter）**：是子代理根据反汇编提出的机制，符合现象但**没有**直接抓到。

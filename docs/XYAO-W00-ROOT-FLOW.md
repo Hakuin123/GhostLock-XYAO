@@ -10,7 +10,7 @@
 ## 0. 一句话
 
 用 **CVE-2026-43499**（futex PI 的 `remove_waiter()` 缺陷）在 XYAO-W00 上从内核里拿到任意读写原语 →
-把 SELinux policy 换成一个「全放行」的内存副本 → 补全 cred/caps 得到 `uid=0` →
+把 SELinux policy 换成一个「白名单域 permissive」的内存副本 → 补全 cred/caps 得到 `uid=0` →
 两个 PoC：`xyaw00-poc-check`（只查验权限并退出）、`xyaw00-poc-shell`（起一个本 boot 内持久的 root shell daemon）；
 另有可选的 BakaSU late-load root 管理器模式 `xyaw00-root-mgr`（§9.4，详见 [docs/BAKASU-ADAPT.md](BAKASU-ADAPT.md)）。
 
@@ -244,7 +244,10 @@ pwrite 做「零寄生写」原语；设置自己的 CAP（setuid(0)）、备份
 **④ [4/8] 编辑 SELinux policy 的 permissive 副本**
 读 `selinux_state->policy`（+104）的 632 字节（79 qword）→ 拷到 0 号 CPU idle 内核栈底
 `init_thread_union+0x100`（没人用的 0x700 字节）→ 改 `permissive_map`：
-data[71]=node0(=base+0x300)、data[72]=highbit|protectable；造 12 个 ebitmap node（maps 全 1、startbit=i\*384）。
+`data[71]=node0(=base+0x300)`、`data[72]=highbit|protectable`；只为白名单域构造稀疏 `ebitmap node`
+（每节点 64 字节，`maps` 仅目标位为 1，`startbit` 按 384 位块对齐）。默认白名单仅含 `shell`（1386）、`init`（821）、
+`zygote`（1459）、`system_server`（1399）、`installd`（826）（由 `src/selinux/permissive_types.h` 从本机策略生成）；
+`untrusted_app`、`netd` 等其余域保持原厂 Enforcing。换策略版本或固件必须重新生成编号表。
 
 **⑤ [5/8] 换 selinux_state.policy 指针 + 清 AVC**
 `write_rt(selinux_state+104, base_addr)`；清 `state->avc`（+96）的 512 项。
@@ -388,7 +391,7 @@ dup2 到 0/1/2 → setgid(0); setuid(0) → execve("/system/bin/sh","sh","-i")�
 
 - **每 boot 一次**：成功后同 boot 再跑会挂；失败要重启再试。
 - **SELinux**：只是把 `selinux_state.policy` 换成内存里的 permissive 副本（hypervisor 保护的
-  policy 没动）→ `getenforce` 仍显示 Enforcing。重启恢复。
+  policy 没动），且 `permissive_map` 仅含白名单域（默认 `shell` / `init` / `zygote` / `system_server` / `installd`），普通 App 仍 Enforcing；`getenforce` 仍显示 Enforcing。重启恢复。
 - **残留 sysctl 通道（POC 默认已收尾）**：flow 中途会把 user_reserve_kbytes / admin_reserve_kbytes 改成 0666、
   data 指针互指（任意内核写），把 tcp_mem 的 maxlen/data 改乱（任意读）。
   **POC 第 8 步默认调用 `Prim2::cleanup_leak()` 收尾**（`XYAO_KEEP_LEAK=1` / 脚本 `-KeepLeak` 跳过）：
