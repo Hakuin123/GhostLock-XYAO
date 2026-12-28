@@ -1,4 +1,4 @@
-param([string]$OutName = 'xyaw00-poc-trace3')
+param([string]$OutName = 'xyao-poc-trace3')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $ndk = ''

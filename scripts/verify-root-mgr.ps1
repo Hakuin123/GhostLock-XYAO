@@ -24,7 +24,7 @@ function Result([string]$name, [bool]$ok, [string]$detail = '') {
 }
 function Sh([string]$c) { return (& adb @adbArgs shell $c 2>&1 | Out-String) }
 function RootSh([string]$c) {
-    $full = "/data/local/tmp/xyaw00-root-mgr --client -c '" + $c + "'"
+    $full = "/data/local/tmp/xyao-root-mgr --client -c '" + $c + "'"
     return (& adb @adbArgs shell $full 2>&1 | Out-String)
 }
 

@@ -37,7 +37,7 @@
 ### 2.1 一键构建、运行与复核
 
 ```powershell
-pwsh -NoProfile -File .\build.ps1 -OutName xyaw00-root-mgr
+pwsh -NoProfile -File .\build.ps1 -OutName xyao-root-mgr
 python .\scripts\verify_assets.py
 pwsh -NoProfile -File .\scripts\root-mgr.ps1               # 默认挂载 /system/bin overlay
 pwsh -NoProfile -File .\scripts\root-mgr.ps1 -NoSuOverlay  # 可选：跳过 /system/bin overlay，仅放 /data/local/tmp/xyao-su
@@ -56,7 +56,7 @@ adb shell "/system/bin/su -c id"
 
 1. 调用 `python scripts/verify_assets.py --assets-only` 校验本地 4 个资产，检查设备在线、型号 `XYAO-W00` 与版本 `104.2.0.251`，等待 `sys.boot_completed=1`。
 2. 门禁：读取 `boot_id` 与 `Cpus_allowed_list`（必须含默认分核用的 CPU 4、8），若 `boot_id` 与 `logs/root-mgr-last-boot.txt` 相同则拒绝（每 boot 仅允许一次 exploit）；若 `kernelsu` 已加载、`/system/bin/su` 或 `/mnt/xyao-su-overlay` 已存在则拒绝。
-3. 推送与缓存：按 MD5 将二进制与 4 个资产增量推送到跨 boot 缓存 `/data/local/tmp/xyaw00-asset-cache`，再在设备内复制到本次 boot 专属目录 `/data/local/tmp/xyaw00-mgr-<boot_id前8位>`。
+3. 推送与缓存：按 MD5 将二进制与 4 个资产增量推送到跨 boot 缓存 `/data/local/tmp/xyao-asset-cache`，再在设备内复制到本次 boot 专属目录 `/data/local/tmp/xyao-mgr-<boot_id前8位>`。
 4. 预装 Manager：用普通 shell 权限检查 `pm path`、`versionCode=35341` 与已安装 `base.apk` 校验值；不满足时用 `adb install -r` 重装并复核（规避曾出现过的 PM 记录在但 `/data/app` 缺失的失效安装）。对 MainActivity 可解析性只查一次，锁屏下解析失败仅告警不阻塞；触发前 `am force-stop` Manager。
 5. 运行 `LEAK_ONLY=1` 获取 KASLR slide，写入 `logs/root-mgr-last-boot.txt`，触发一次 `XYAO_ROOT_MGR=1 XYAO_MGR_DIR=... SLIDE=0x...`。
 6. 看到 `XYAO_ROOT_MGR: READY` 后重启 Manager，轮询进程 pid 与 `[ksu_driver]` FD 就绪（上限 30s），随后调用 `scripts/verify-root-mgr.ps1 -WaitSeconds 0`；锁屏下若 `am start` 失败则自动加 `-SkipManagerCheck` 先验收核心 `su`，解锁后手动启动 Manager 再重跑复核即可。

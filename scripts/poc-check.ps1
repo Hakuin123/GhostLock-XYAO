@@ -10,7 +10,7 @@ chcp 65001 | Out-Null
 $OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$name = 'xyaw00-poc-check'
+$name = 'xyao-poc-check'
 $bin  = Join-Path $root "bin\$name"
 $logdir = Join-Path $root 'logs'
 New-Item -ItemType Directory -Force -Path $logdir | Out-Null

@@ -20,7 +20,7 @@ $root = Split-Path -Parent $PSScriptRoot
 if ($BinPath) {
     $bin = (Resolve-Path -LiteralPath $BinPath -ErrorAction Stop).Path
 } else {
-    $bin = Join-Path $root 'bin\xyaw00-root-mgr'
+    $bin = Join-Path $root 'bin\xyao-root-mgr'
 }
 $assetDir = Join-Path $root 'assets\bakasu'
 $logdir = Join-Path $root 'logs'
@@ -45,7 +45,7 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host $assetCheck.TrimEnd()
     Fail '本地 BakaSU 资产校验失败（见上）'
 }
-if (-not (Test-Path -LiteralPath $bin)) { Fail "缺少 $bin（先 build.ps1 -OutName xyaw00-root-mgr）" }
+if (-not (Test-Path -LiteralPath $bin)) { Fail "缺少 $bin（先 build.ps1 -OutName xyao-root-mgr）" }
 Mark-Stage 'local_assets'
 
 $st = (& adb devices | Out-String)
@@ -103,11 +103,11 @@ if ($LASTEXITCODE -eq 0) { Fail 'overlay 目录已存在；同 boot 不重复挂
 Mark-Stage 'safety_checks'
 
 # /data/local/tmp 跨重启保留；用 boot_id 前缀避免上轮 root 0700 目录挡住本轮 shell push。
-$mgrDir = "/data/local/tmp/xyaw00-mgr-$($bootId.Substring(0,8))"
+$mgrDir = "/data/local/tmp/xyao-mgr-$($bootId.Substring(0,8))"
 & adb @adbArgs shell "rm -rf $mgrDir; mkdir -p $mgrDir; chmod 700 $mgrDir" | Out-Null
 if ($LASTEXITCODE -ne 0) { Fail "无法创建设备端目录 $mgrDir" }
 # 上一 boot 的 mgrDir 会被 rootmgr 收紧为 0700/root，不能复用；另设 shell 持有的跨 boot 缓存。
-$assetCache = '/data/local/tmp/xyaw00-asset-cache'
+$assetCache = '/data/local/tmp/xyao-asset-cache'
 & adb @adbArgs shell "mkdir -p $assetCache; chmod 700 $assetCache" | Out-Null
 if ($LASTEXITCODE -ne 0) { Fail "无法创建设备端缓存目录 $assetCache" }
 Mark-Stage 'stage_dir'
@@ -125,8 +125,8 @@ function Push-Md5([string]$local, [string]$remote) {
 }
 
 $uploaded = 0
-if (Push-Md5 $bin '/data/local/tmp/xyaw00-root-mgr') { $uploaded++ }
-& adb @adbArgs shell 'chmod 755 /data/local/tmp/xyaw00-root-mgr' | Out-Null
+if (Push-Md5 $bin '/data/local/tmp/xyao-root-mgr') { $uploaded++ }
+& adb @adbArgs shell 'chmod 755 /data/local/tmp/xyao-root-mgr' | Out-Null
 foreach ($asset in 'libksud.so','bakasu-custom.ko','su','BakaSU.apk') {
     if (Push-Md5 (Join-Path $assetDir $asset) "$assetCache/$asset") { $uploaded++ }
 }
@@ -177,7 +177,7 @@ Write-Host "[+] BakaSU Manager OK: $pkg ($installedApk)"
 & adb @adbArgs shell "am force-stop $pkg" | Out-Null
 Mark-Stage 'manager_stop_before'
 
-$o = (& adb @adbArgs shell 'LEAK_ONLY=1 /data/local/tmp/xyaw00-root-mgr' 2>&1 | Out-String)
+$o = (& adb @adbArgs shell 'LEAK_ONLY=1 /data/local/tmp/xyao-root-mgr' 2>&1 | Out-String)
 if ($o -notmatch '\(0x([0-9a-fA-F]+) B\)') { Fail "LEAK 失败: $o" }
 $slide = $Matches[1]
 Write-Host "[*] slide = 0x$slide"
@@ -193,7 +193,7 @@ $noOv = if ($NoSuOverlay) { 'XYAO_NO_SU_OVERLAY=1 ' } else { '' }
 $extra = if ($ExtraEnv) { $ExtraEnv.Trim() + ' ' } else { '' }
 if ($extra) { Write-Host "[*] extra device env: $($ExtraEnv.Trim())" }
 if ($NoSuOverlay) { Write-Host '[*] -NoSuOverlay：跳过 /system/bin overlay，仅部署受控路径 /data/local/tmp/xyao-su' }
-$cmd = $kl + $extra + $noOv + "XYAO_ROOT_MGR=1 XYAO_MGR_DIR=$mgrDir SLIDE=0x$slide /data/local/tmp/xyaw00-root-mgr"
+$cmd = $kl + $extra + $noOv + "XYAO_ROOT_MGR=1 XYAO_MGR_DIR=$mgrDir SLIDE=0x$slide /data/local/tmp/xyao-root-mgr"
 Write-Host '[*] 跑 XYAO_ROOT_MGR=1（一次 exploit）...'
 $out = (& adb @adbArgs shell $cmd 2>&1 | Out-String)
 $out | Set-Content -LiteralPath $log -Encoding utf8
@@ -257,7 +257,7 @@ while ($managerWait.Elapsed.TotalSeconds -lt 30) {
     $mgrPidAfter = (& adb @adbArgs shell "pidof $pkg" | Out-String).Trim()
     if ($mgrPidAfter -match '^\d+') {
         $mgrPidAfter = (@($mgrPidAfter -split '\s+' | Where-Object { $_ -match '^\d+$' }) | Select-Object -First 1)
-        $fdCheck = (& adb @adbArgs shell "/data/local/tmp/xyaw00-root-mgr --client -c 'ls -l /proc/$mgrPidAfter/fd'" 2>&1 | Out-String)
+        $fdCheck = (& adb @adbArgs shell "/data/local/tmp/xyao-root-mgr --client -c 'ls -l /proc/$mgrPidAfter/fd'" 2>&1 | Out-String)
         if ($fdCheck -match 'ksu_driver') { $managerReady = $true; break }
     }
     Start-Sleep -Milliseconds 200

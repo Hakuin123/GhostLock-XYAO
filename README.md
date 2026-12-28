@@ -30,7 +30,7 @@ python .\scripts\verify_assets.py
 ```
 
 - **预期输出**：`adb devices -l` 中出现你的设备序列号及 `device` 字样；`verify_assets.py` 末尾输出 `RESULT: ALL OK`。
-- `bin\xyaw00-poc-check`、`bin\xyaw00-poc-shell`、`bin\xyaw00-root-mgr` 为同一编译产物，模式由 `XYAO_POC_CHECK` / `XYAO_POC_SHELL` / `XYAO_ROOT_MGR` 环境变量切换。
+- `bin\xyao-poc-check`、`bin\xyao-poc-shell`、`bin\xyao-root-mgr` 为同一编译产物，模式由 `XYAO_POC_CHECK` / `XYAO_POC_SHELL` / `XYAO_ROOT_MGR` 环境变量切换。
 
 ### 第 2 步：运行提权
 

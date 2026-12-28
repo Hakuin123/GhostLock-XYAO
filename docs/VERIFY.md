@@ -88,7 +88,7 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
 - **PoC #1**：8/8 → `uid=0`、`CapPrm/CapEff/CapBnd = 000001ffffffffff`、proof file uid=0 gid=0 mode=0600 size=28 → PASS。
   
 - **PoC #2**：`poc-shell.ps1` → PASS → `[persist] daemon pid 5757` → `--client -c 'id'` → `uid=0(root) ... context=u:r:shell:s0`；
-  `ps` 见 `5757 root xyaw00-poc-shell`。sh -i 的 `can't find tty fd` 警告无害。
+  `ps` 见 `5757 root xyao-poc-shell`。sh -i 的 `can't find tty fd` 警告无害。
 
 ### C5. SELinux 白名单收敛与普通 App Enforcing 复核
 

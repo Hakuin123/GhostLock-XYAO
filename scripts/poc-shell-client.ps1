@@ -9,7 +9,7 @@ $adbArgs = @(); if ($Serial) { $adbArgs = @('-s', $Serial) }
 $OutputEncoding = [System.Text.Encoding]::UTF8
 if ($Cmd -ne '') {
     $esc = $Cmd.Replace("'", "'\''")
-    & adb @adbArgs shell "/data/local/tmp/xyaw00-poc-shell --client -c '$esc'"
+    & adb @adbArgs shell "/data/local/tmp/xyao-poc-shell --client -c '$esc'"
 } else {
-    & adb @adbArgs shell -t '/data/local/tmp/xyaw00-poc-shell --client'
+    & adb @adbArgs shell -t '/data/local/tmp/xyao-poc-shell --client'
 }

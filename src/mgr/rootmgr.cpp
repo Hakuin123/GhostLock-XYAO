@@ -27,7 +27,7 @@ namespace {
 // 进入这里后先 chown 0:0，防止其他 shell 进程之后替换。
 // 目录由 scripts/root-mgr.ps1 按 boot_id 命名后经 XYAO_MGR_DIR 传入，避免上一次 boot
 // 的 root 0700 目录挡住下一 boot 的 shell push。
-std::string g_mgr_dir = "/data/local/tmp/xyaw00-mgr";
+std::string g_mgr_dir = "/data/local/tmp/xyao-mgr";
 std::string g_libksud, g_ko, g_su, g_late_log;
 
 bool init_mgr_paths() {

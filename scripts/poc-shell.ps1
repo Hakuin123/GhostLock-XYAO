@@ -3,14 +3,14 @@
 # 用法（PowerShell 7）:  pwsh -File .\scripts\poc-shell.ps1 [-Serial 序列号] [-KeepLeak]
 #   设备：默认 $env:ANDROID_SERIAL（或 -Serial）；都不给时 adb 自动选唯一设备
 #   -KeepLeak：不还原残留的内核写通道（默认会把 user/admin_reserve_kbytes 等 ctl_table 还原）
-# 成功后再用 scripts\poc-shell-client.ps1 或:  adb shell /data/local/tmp/xyaw00-poc-shell --client
+# 成功后再用 scripts\poc-shell-client.ps1 或:  adb shell /data/local/tmp/xyao-poc-shell --client
 param([string]$Serial = '', [switch]$KeepLeak)
 chcp 65001 | Out-Null
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$name = 'xyaw00-poc-shell'
+$name = 'xyao-poc-shell'
 $bin  = Join-Path $root "bin\$name"
 $logdir = Join-Path $root 'logs'
 New-Item -ItemType Directory -Force -Path $logdir | Out-Null

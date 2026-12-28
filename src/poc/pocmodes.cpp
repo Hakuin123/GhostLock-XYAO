@@ -116,7 +116,7 @@ void xyao_start_daemon_then_exit() {
     pid_t p = fork();
     if (p < 0) { printf("[persist] fork failed: %s\n", strerror(errno)); exit(1); }
     if (p > 0) {
-        printf("[persist] daemon pid %d. 在 adb shell 里运行: /data/local/tmp/xyaw00-poc-shell --client\n", (int)p);
+        printf("[persist] daemon pid %d. 在 adb shell 里运行: /data/local/tmp/xyao-poc-shell --client\n", (int)p);
         fflush(stdout);
         _exit(0);
     }
