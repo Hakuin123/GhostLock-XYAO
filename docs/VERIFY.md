@@ -6,34 +6,32 @@
 ## A. 一键自动复核（资产/符号/对比）
 
     python .\scripts\verify_assets.py
+    # 可选参数：--assets-only（跳过 boot251，仅校验 BakaSU 资产） / --fetch（缺失官方 APK/libksud.so 时自动下载解压）
 
 预期最后一行 `RESULT: ALL OK`。它检查：
 
 1. `assets/boot251/` 4 个文件（boot.img/Image.raw/vmlinux.elf/symbols.kallsyms）的 SHA256 是否等于脚本里的期望值（全部 OK）。
 2. boot.img header：magic `ANDROID!`，page_size 0x800，header_version 2，kernel_size 26027201。
 3. `symbols.kallsyms` 220291 条 / 220114 个不同名字（脚本输出：`symbol lines: 220291 unique names: 220114`）；关键符号地址（\_text/\_etext/init_task/init_cred/
-   rt_mutex_adjust_prio_chain/rt_mutex_adjust_pi/init_thread_union/selinux_state）与 §4.4 表一致；
-   还断言 18 段差异恰好属于三类：日期 26B + GNU build-id 20B + 3×cpio mtime 7B。
-4. 与 104.2.0.248 的 `Image.raw` 比：`diff_ranges=18 diff_bytes=67 first=0x2bdb569`
-   （需要旧工作区的那个文件还在；不在时 skip）。→ §4.4 「同一份内核」的硬证据。
-5. `assets/bakasu/` 中 `BakaSU.apk`、`libksud.so`、`bakasu-custom.ko`、`su` 的 SHA-256 与 `assets/bakasu/manifest.json` 一致；KO vermagic=`5.10.43 SMP preempt mod_unload modversions aarch64`，含 `borrowed_policy` 三个 module_param；231 个未定义导入符号全部能在 XYAO `symbols.kallsyms` 找到（其中 61 个不在标准 ksymtab，属 libksud 运行时重定位路径）；`__versions` 大小 0；关键符号 `sig_enforce=ffffffc01333f0e8`、`selinux_state=ffffffc013731c68`。
+   rt_mutex_adjust_prio_chain/rt_mutex_adjust_pi/init_thread_union/selinux_state）与 §4.4 表一致。
+   （注：与旧工作区 104.2.0.248 `Image.raw` 的 67B/18 段逐字节差异对比已从脚本移除，作为历史证据记录在 [docs/XYAO-W00-ROOT-FLOW.md](XYAO-W00-ROOT-FLOW.md) §4.4。）
+4. `assets/bakasu/` 中 `BakaSU.apk`、`libksud.so`、`bakasu-custom.ko`、`su` 的 SHA-256 与 `assets/bakasu/manifest.json` 一致；KO vermagic=`5.10.43 SMP preempt mod_unload modversions aarch64`，含 `borrowed_policy` 三个 module_param；231 个未定义导入符号全部能在 XYAO `symbols.kallsyms` 找到（其中 61 个不在标准 ksymtab，属 libksud 运行时重定位路径）；`__versions` 大小 0；关键符号 `sig_enforce=ffffffc01333f0e8`、`selinux_state=ffffffc013731c68`、`init_thread_union=ffffffc012f64000`。
    输出要点：`KO undefined symbols=231 in XYAO kallsyms missing=0`、`KO __versions size=0; imports except ksymtab=61 (expected 61; libksud runtime-relocation path)` → `RESULT: ALL OK`。
 
-**本次实际输出（要点摘要）**（2026-12-20）：
+**本次实际输出（要点摘要）**（2026-12-28）：
 
     == 1) sha256 ==  OK x4
     == 2) boot header == OK
-    == 3) 关键符号 == symbol lines: 220291 unique names: 220114, 8 个全 OK
-    == 4) 251 vs 248 Image.raw == len=56123400 diff_ranges=18 diff_bytes=67 first=0x2bdb569
-    category check (dates 26B + build-id 20B + 3x cpio mtime 7B): OK
+    == 3) 关键符号 (assets/boot251/symbols.kallsyms) == symbol lines: 220291 unique names: 220114, 8 个全 OK
+    == 4) BakaSU late-load artifacts == OK x4, KO undefined symbols=231 missing=0, imports except ksymtab=61, key XYAO symbols OK
     RESULT: ALL OK
 
 ## B. 成功判据（怎么知道成功了）
 
 - PoC #1：输出里 8 条 `[XYAO-PROGRESS] (1/8)…(8/8)`，然后 `XYAO_POC_CHECK: PASS (uid=0 euid=0)`；
-  `[check]` 行应是 uid=0、`CapPrm/CapEff/CapBnd=000001ffffffffff`、proof 文件 uid=0 gid=0 mode=0600。
+  `[check]` 行应含 `getuid=0`、特权位掩码 `Prm=000001ffffffffff | Eff=000001ffffffffff | Bnd=000001ffffffffff`、proof 文件 `uid=0 gid=0 mode=0600 size=28B`。
 - PoC #2：先 PASS，再 `[persist] daemon pid N`；`--client -c 'id'` 得 `uid=0(root) … context=u:r:shell:s0`。
-- 成功时的完整输出只在本地留档（不入库）。
+- 日常运行日志保留在本地 `logs/`（不入库），关键里程碑成功样本另归档于 `assets/evidence/`。
 
 ## C. 手工可验的点
 
@@ -85,7 +83,7 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
 
 ### C4. 实机验证（PoC #1 ✅ / PoC #2 ✅）
 
-- **PoC #1**：8/8 → `uid=0`、`CapPrm/CapEff/CapBnd = 000001ffffffffff`、proof file uid=0 gid=0 mode=0600 size=28 → PASS。
+- **PoC #1**：8/8 → `uid=0`、`Prm/Eff/Bnd = 000001ffffffffff`、proof file `uid=0 gid=0 mode=0600 size=28B` → PASS。
 - **PoC #2**：`poc-shell.ps1` → PASS → `[persist] daemon pid 5757` → `--client -c 'id'` → `uid=0(root) ... context=u:r:shell:s0`；
   `ps` 见 `5757 root xyao-poc-shell`。sh -i 的 `can't find tty fd` 警告无害。
 
@@ -93,7 +91,8 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
 
 从设备 `/vendor/etc/selinux/precompiled_sepolicy`（SHA-256 `4737e4149b061cae9d787580729fc54e01b3a431b60a8de2c604e8f6c5e2cf75`，policyvers 30，`type_nprim=3816`，原厂 `permissive_map` 为空）核对并重生成 [src/selinux/permissive_types.h](../src/selinux/permissive_types.h)：
 
-    python .\scripts\extract_sepolicy_types.py .\research\precompiled_sepolicy
+    python .\scripts\extract_sepolicy_types.py .\research\precompiled_sepolicy                                             # 只读核对
+    python .\scripts\extract_sepolicy_types.py .\research\precompiled_sepolicy --emit-header .\src\selinux\permissive_types.h  # 重生成头文件
 
 - 预期输出：`shell=1386`、`init=821`、`zygote=1459`、`system_server=1399`、`installd=826`、`untrusted_app=1420`、`netd=869`。
 - 交叉佐证：用设备 `/system/bin/secilc -c 32` 以平台 31.0 CIL 重编的 v32 策略对比原厂 v30，`type < 2094` 的 2093 个编号完全一致，上述全部目标域均落在稳定前缀内。
@@ -135,4 +134,4 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
     pwsh -NoProfile -File .\scripts\verify-root-mgr.ps1 -NoSuOverlay
     adb shell '/data/local/tmp/xyao-su -c id'
 
-`root-mgr.ps1` 负责本地资产校验（依据 `assets/bakasu/manifest.json`）、预装 Manager、增量推送与一次性 exploit，并在 `cleanup_leak()` 之前完成 LKM 加载、late-load 与临时 `su` overlay（或 `-NoSuOverlay` 下的受控 `/data/local/tmp/xyao-su`）；`verify-root-mgr.ps1` 独立核验普通 shell `uid=2000`、`kernelsu` Live、`su` shim 与 `/system/bin/sh` 校验值、普通 shell 提权、`ksud debug info`、Manager `[ksu_driver]` FD、init 挂载视图及 cleanup 后 sysctl（默认模式完整通过共 18 项，`-NoSuOverlay` 模式额外校验无 `/system/bin/su` 与零 overlay 挂载，完整通过共 21 项，末尾输出 `XYAO_ROOT_MGR_VERIFY: PASS (...)`）。完整流程、HKIP 适配与实机回归证据见 [docs/BAKASU-ADAPT.md](BAKASU-ADAPT.md)。
+`root-mgr.ps1` 负责本地资产校验（依据 `assets/bakasu/manifest.json`，支持 `--fetch` 自动补齐官方资产）、预装 Manager、增量推送与一次性 exploit，并在 `cleanup_leak()` 之前完成 LKM 加载、late-load 与临时 `su` overlay（或 `-NoSuOverlay` 下的受控 `/data/local/tmp/xyao-su`），随后默认执行 `ksud soft-reboot`（可用 `-SkipSoftReboot` 跳过）并在末尾自动调用 `verify-root-mgr.ps1`；单独运行 `verify-root-mgr.ps1` 可在解锁后或事后独立复核普通 shell `uid=2000`、`kernelsu` Live、`su` shim 与 `/system/bin/sh` 校验值、普通 shell 提权、`ksud debug info`、Manager `[ksu_driver]` FD、init 挂载视图及 cleanup 后 sysctl（默认模式完整通过共 18 项，`-NoSuOverlay` 模式额外校验受控 `su` 权限 `750 0:2000`、无 `/system/bin/su` 与零 overlay 挂载，完整通过共 21 项，末尾输出 `XYAO_ROOT_MGR_VERIFY: PASS (...)`）。完整流程、HKIP 适配与实机回归证据见 [docs/BAKASU-ADAPT.md](BAKASU-ADAPT.md)。

@@ -1,6 +1,6 @@
 # XYAO-W00 · GhostLock 移植 — 全流程文档
 
-最后更新：2026-12-23
+最后更新：2026-12-28
 设备：HUAWEI MatePad Pro 11 英寸 2024 — **XYAO-W00** — HarmonyOS 4.2.0.251 — Linux 5.10.43
 
 > 复核方法见 `docs/VERIFY.md`；源码在 `src/`；资产在 `assets/`。
@@ -139,7 +139,7 @@ SHA256 的期望值写在 `scripts/verify_assets.py` 里面——跑它就会逐
 
 **结论**：`运行时地址 = 链接地址 + slide_leak + 0x80000`。
 
-源码里 `SHIFT_ALL=80000` 的含义就是把这个物理 misalignment 加进各 LINK*\*（init_addrs.cpp:42 起；不含 LINK_TEXT / LINK_TEXTOFF / LINK_LINEAR*\*），并不是「.251 符号相对 .248 位移了 0x80000」。
+源码里 `SHIFT_ALL=80000` 的含义就是把这个物理 misalignment 加进各 `LINK_*`（`src/init_addrs.cpp:44-52`；不含 `LINK_TEXT` / `LINK_TEXTOFF` / `LINK_LINEAR_*`），并不是「.251 符号相对 .248 位移了 0x80000」。
 证据：`assets/upstream/arm64_head_5.10.43.S` L108-109 / L455-460、`arm64_kaslr_5.10.43.c` L148-149、
 `arm64_boot_5.10.43.h`（MIN_KIMG_ALIGN SZ_2M）。
 
@@ -189,7 +189,7 @@ SHA256 的期望值写在 `scripts/verify_assets.py` 里面——跑它就会逐
 
 另有（来自 rt_mutex_adjust_pi 反汇编）：`task->prio +0x12c`、`task->pi_blocked_on +0xaf0`。
 
-### 5.3 rt_mutex_waiter 布局（0x58 = 11 个 qword）—— src/tools.cpp L77-109
+### 5.3 rt_mutex_waiter 布局（0x58 = 11 个 qword）—— src/tools.cpp:89-121
 
 | idx  | 字段                                            |
 | ---- | ----------------------------------------------- |
@@ -205,7 +205,7 @@ SHA256 的期望值写在 `scripts/verify_assets.py` 里面——跑它就会逐
     layout1 = { PAYLOAD, 0, VICTIM, 0,0,0, INIT_TASK, LOCK, 0, 130, 0 }        // *VICTIM=PAYLOAD, *(PAYLOAD+8)=VICTIM
     layout2 = { VICTIM-8, 0, 0, 0,0,0, INIT_TASK, LOCK, 0, 130, 0 }            // *VICTIM=0
 
-### 5.4 信号帧 / vregs 常量（src/const.h、src/signal/sig_handler.cpp:56）
+### 5.4 信号帧 / vregs 常量（src/const.h、src/signal/sig_handler.cpp:55）
 
 | 名称       |      值 |
 | ---------- | ------: |
@@ -215,7 +215,7 @@ SHA256 的期望值写在 `scripts/verify_assets.py` 里面——跑它就会逐
 | FRAME_OFF  |    0x80 |
 | SS_SIZE    | 0x10000 |
 
-- `vaddr = kstack_top − 0x4a0`（vregs 起点，sig_handler.cpp:56）
+- `vaddr = kstack_top − 0x4a0`（vregs 起点，sig_handler.cpp:55）
   - fake rt_mutex @ v+0x10（v[2..7]）
   - fake_w0 @ v+0x40（v[8..18]）
   - waiter @ v[54..64]（11 qword）
@@ -227,7 +227,7 @@ SHA256 的期望值写在 `scripts/verify_assets.py` 里面——跑它就会逐
 入口：`main()` → `hack_selinux_then_root()`（src/selinux/selinux.cpp）。
 
 **① [1/8] 触发漏洞 · 构造 Prim**
-`Prim::getInstance()`：创建 waiter 和 owner 两个线程（`consumer()` 是调用线程同步执行的，prim.cpp:357），`futex_wait_requeue_pi` → `-EDEADLK` →
+`Prim::getInstance()`：创建 waiter 和 owner 两个线程（`consumer()` 是调用线程同步执行的，prim.cpp:386），`futex_wait_requeue_pi` → `-EDEADLK` →
 `probe_kstack_top`（perf 采样 SP）得内核栈顶 T → SIGUSR1 handler + `rt_sigreturn` 把 vregs 区
 （T−0x4a0）写成伪结构 → `sched_setattr` 消费 → `rt_mutex_adjust_prio_chain` → 任意写。
 `w_ready / w_done` 握手；每消费一次用一个槽（POC check 那次 SLOT 0..8）——SLOT0 造出任意写+读原语，后面的 SLOT 做各次读写。
@@ -254,18 +254,20 @@ pwrite 做「零寄生写」原语；设置自己的 CAP（setuid(0)）、备份
 
 **⑥ [6/8] 补全 cred / capabilities**
 读自己的 cred：`cred+0x20=0`（fsgid|securebits，清 SECBIT_NOROOT）、`+0x28=0`（cap_inheritable）、
-`+0x40=0x1ffffffffff`（cap_bset 满）→ exec 时 commoncap 给出满 caps。
+`+0x40=0x1ffffffffff`（cap_bset 满）→ exec 时 commoncap 给出满 caps；若设 `XYAO_ROOT_MGR`，还会额外将
+`cred+0x30`（`cap_permitted`）与 `cred+0x38`（`cap_effective`）写满为 `0x1ffffffffff`，供第 8 步直接执行 `chown`/`mount`。
 
 **⑦ [7/8] 清零槽区 + 放锁收尾**
 槽区逐个 write_rt 清零；`SLOT=0`；`Prim::cleanup_now()`（先放锁，避免内核再碰悬垂 waiter）。
 
-**⑧ [8/8] 权限查验 / 持久 root shell**（PoC 分支，见 §9）
+**⑧ [8/8] 权限查验与模式收尾（check / daemon / root-mgr）**（PoC / 管理器分支，见 §9）
 
-- 有 `XYAO_POC_CHECK` 或 `XYAO_POC_SHELL` → 先 `xyao_exec_self_verify()`：re-exec 自己（argv=`--verify`）
-  走一遍 exec → main.cpp:21 的 `--verify` → `xyao_verify_main()`（pocmodes.cpp:126-141）→ `xyao_check_permissions()`
+- 若设 `XYAO_ROOT_MGR` → 先在 kRW 仍可用时调用 `xyao_root_mgr_setup()` 完成签名窗口加载 LKM、`late-load` 与 `su` 部署；若失败则置 `XYAO_ROOT_MGR_SETUP_FAILED=1`
+- 有 `XYAO_POC_CHECK` / `XYAO_POC_SHELL` / `XYAO_ROOT_MGR` 之一 → 默认先调 `Prim2::cleanup_leak()` 与 `close_leak_fds()`（除非设 `XYAO_KEEP_LEAK`），再调 `xyao_exec_self_verify()`：re-exec 自己（argv=`--verify`）
+  走一遍 exec → `main.cpp:20` 的 `--verify` → `xyao_verify_main()`（`src/poc/pocmodes.cpp:173-179`）→ `xyao_check_permissions()`
   （exec 后 commoncap 已算出满 caps，所以在这里查才有意义）
 - `XYAO_POC_CHECK` → 打印完 return → exit（不走 setprop）
-- `XYAO_POC_SHELL` → `xyao_start_daemon_then_exit()`
+- `XYAO_POC_SHELL` 或 `XYAO_ROOT_MGR`（且 `xyao_check_permissions()` 通过）→ `xyao_start_daemon_then_exit()`
 - 都没设（原版 `ROOTSHELL=1`）→ `setprop persist.adb.tcp.port 5555` → `root_shell()`（exec /system/bin/sh -i）
 
 ---
@@ -274,9 +276,9 @@ pwrite 做「零寄生写」原语；设置自己的 CAP（setuid(0)）、备份
 
 - **H1 机制（推断）**：线程退回用户态若命中 `thread_info.flags` 待办（如 tick、IPI 抢占），`do_notify_resume`（栈帧 `T−0x2e0`）及更深调度路径会向下覆盖栈上 `T−0x2f0` 处的伪造 waiter，导致消费失败并 panic（尚无动态栈直接实抓，仍属推断）。
 - **默认优化**：
-  - **物理核分离**：consumer 固定 CPU 4、waiter 固定 CPU 8（两者为非 SMT 兄弟的不同物理核，消除同逻辑 CPU 互抢；`scripts/root-mgr.ps1` 运行前校验 `Cpus_allowed_list` 必须含 4 和 8，否则中止）。
+  - **物理核分离**：consumer 固定 CPU 4、waiter 固定 CPU 8（两者为非 SMT 兄弟的不同物理核，消除同逻辑 CPU 互抢；`scripts/poc-check.ps1`、`scripts/poc-shell.ps1`、`scripts/root-mgr.ps1` 运行前均校验 `Cpus_allowed_list` 必须含 4 和 8，否则中止）。
   - **消费窗口静默**：`Prim::consumer()` 从进入到 `sched_setattr` 返回之间不执行日志/文件 I/O，窗口外日志照常。
-  - **XYAO 模式默认参数**：`main.cpp` 自动 `setenv`（不覆盖已有值）5 个参数：`SHIFT_ALL=80000`（物理对齐偏移，§4.5）、`DELTA=0`（取消消费前自旋延迟）、`SKIP_ZERO_WRITE=1`（跳过初始化寄生写）、`E4C_NICE0=1`（nice 保持 0 以减少重排）、`NO_GATE_LOG=1`（`sched_setattr` 返回后停点日志改 `pstr`）。
+  - **XYAO 模式默认参数**：`main.cpp` 自动 `setenv`（不覆盖已有值）5 个参数：`SHIFT_ALL=80000`（物理对齐偏移，§4.5）、`DELTA=0`（取消消费前自旋延迟）、`SKIP_ZERO_WRITE=1`（遍历 `task_struct` 时跳过对 `sched_info.pcount`/`+0x6b8` 寄生写的清零修复，节省槽位）、`E4C_NICE0=1`（nice 保持 0 以减少重排）、`NO_GATE_LOG=1`（`sched_setattr` 返回后停点日志改 `pstr`）。
 - **实测效果与边界**：
   - 分核 + 窗口静默使整链成功率显著提升：整链 **9/10** vs 未分核 **4/13**（Fisher 双侧 p≈0.0097，探索性小样本）。
   - **边界**：该结果仅适用于锁屏低负载条件，解锁态或高负载尚未验证，仍可能随机失败，不能视为保证。
@@ -292,8 +294,10 @@ pwrite 做「零寄生写」原语；设置自己的 CAP（setuid(0)）、备份
 - `signal/sig_handler.cpp`：vaddr = top − 0x4a0（原来 0x490 是错的）
 - `prim/prim.cpp`：w_ready/w_done 握手、CPU 4/8 默认分核与消费窗口静默、[trace]、DELTA/E4C_NICE0/NO_GATE_LOG…
 - `tools.cpp`：waiter 布局恢复 11 qword；layout 0/1/2
-- `main.cpp`：LEAK*ONLY 早退、XYAO_POC*\* 模式、--client 分发、POC 默认 setenv
-- `poc/pocmodes.{h,cpp}`（**新**，193 行）：权限查验、root daemon + client、xyao_step 进度行、--verify re-exec
+- `main.cpp`：`LEAK_ONLY` 早退、`XYAO_POC_*` / `XYAO_ROOT_MGR` 模式、`--client` 分发、默认 `setenv`
+- `selinux/permissive_types.h`（**新**）：从本机策略提取的白名单 permissive 域编号表
+- `mgr/rootmgr.{h,cpp}`（**新**）：BakaSU late-load 接入（签名窗口加载 ko、`late-load`、`su` overlay / `-NoSuOverlay`）
+- `poc/pocmodes.{h,cpp}`（**新**，255 行）：权限查验、root daemon + client、xyao_step 进度行、`--verify` re-exec
 - 其余从 GhostLock-BRE 原样保留
 
 ---
@@ -314,9 +318,9 @@ SHIFT_ALL=80000、DELTA=0、SKIP_ZERO_WRITE=1、E4C_NICE0=1、NO_GATE_LOG=1。
 
     # 取本 boot 的 slide
     adb shell 'LEAK_ONLY=1 /data/local/tmp/xyao-poc-check'
-    # → 输出里 [slide] slide≈… GiB (0x… B)
+    # → 输出里 [KASLR] 推算内核 KASLR 偏移: slide≈… GiB (0x… B)
 
-（脚本 `scripts/poc-check.ps1` / `scripts/poc-shell.ps1` 会帮你做这些。）
+（脚本 `scripts/poc-check.ps1` / `scripts/poc-shell.ps1` 会帮你做这些，并支持 `-TraceLog` 开启设备端 `XYAO_VERBOSE=1` 详细追踪日志。）
 
 - 设备序列号不写死：脚本先看 `-Serial`，再 `$env:ANDROID_SERIAL`；都没设 → 不传 `-s`（adb 自己选唯一设备）。
 - **默认会为你收尾**：第 8 步调 `cleanup_leak()` 把 sysctl 表还原（见 §10）；`-KeepLeak`（或手动 `XYAO_KEEP_LEAK=1`）跳过。
@@ -325,15 +329,15 @@ SHIFT_ALL=80000、DELTA=0、SKIP_ZERO_WRITE=1、E4C_NICE0=1、NO_GATE_LOG=1。
 
     adb shell 'XYAO_POC_CHECK=1 SLIDE=0x<slide> /data/local/tmp/xyao-poc-check'
 
-- 跑完 8 步 → 打印：
+- 跑完 8 步 → 打印（核心摘要）：
 
-      [XYAO-PROGRESS] (8/8) 权限查验 / 持久 root shell
+      [XYAO-PROGRESS] (8/8) 权限查验与模式收尾（check / daemon / root-mgr）  [t=..., +...]
       ===== XYAO POC 权限查验 =====
-      [check] getuid=0 geteuid=0 getgid=0 getegid=0
-      [check] Uid: 0 0 0 0
-      [check] CapEff: ...
-      [check] /sys/fs/selinux/enforce = 1
-      [check] proof file /data/local/tmp/xyao_poc_check.txt: uid=0 gid=0 mode=0600 size=...
+      [check] 进程身份: getuid=0 geteuid=0 getgid=0 getegid=0 (root 权限已生效)
+      [check] 进程凭据 (/proc/self/status): Uid=0 0 0 0 | Gid=0 0 0 0
+      [check] 特权位掩码 (Cap): Inh=... | Prm=000001ffffffffff | Eff=000001ffffffffff | Bnd=000001ffffffffff (全满=000001ffffffffff)
+      [check] SELinux 状态 (/sys/fs/selinux/enforce): 1 (Enforcing，仅白名单域已绕过)
+      [check] root 写入验证 (/data/local/tmp/xyao_poc_check.txt): 成功 (uid=0 gid=0 mode=0600 size=28B)
       XYAO_POC_CHECK: PASS (uid=0 euid=0)
 
 - 退出码 0；不做任何 shell、不起 daemon；写入的 proof 文件 `/data/local/tmp/xyao_poc_check.txt`。
@@ -346,8 +350,10 @@ SHIFT_ALL=80000、DELTA=0、SKIP_ZERO_WRITE=1、E4C_NICE0=1、NO_GATE_LOG=1。
 
 成功后：打印同样的 check 结果，然后
 
-    [persist] forking root shell daemon ...
-    [persist] daemon pid NNN. 在 adb shell 里运行: /data/local/tmp/xyao-poc-shell --client
+    [persist] 正在后台启动持久 root shell 服务 (@xyao-rootshell，仅本次开机有效)...
+    [persist] daemon pid NNN (已在后台运行)
+    [persist]   设备端连入: /data/local/tmp/xyao-poc-shell --client
+    [persist]   电脑端连入: pwsh -File .\scripts\poc-shell-client.ps1
 
 然后（任何 adb shell 里）：
 
@@ -356,7 +362,7 @@ SHIFT_ALL=80000、DELTA=0、SKIP_ZERO_WRITE=1、E4C_NICE0=1、NO_GATE_LOG=1。
 
 **设计**：主进程 fork → 子进程 setsid（脱离 adb 会话，父进程 \_exit(0)）→ 开 **抽象 unix socket**
 `@xyao-rootshell`（AF_UNIX，sun_path[0]='\0' + "xyao-rootshell"）→ listen → accept 后 fork →
-dup2 到 0/1/2 → setgid(0); setuid(0) → execve("/system/bin/sh","sh","-i")。
+dup2 到 0/1/2 → setgid(0); setuid(0) → execl("/system/bin/sh", "sh", "-i", nullptr)。
 客户端 `--client`：connect 后 bidirectional relay（poll），或 -c 发一条命令 + exit。
 
 **“持久”的边界**：daemon 一直活到 **重启**（本 boot 内）。**不是**开机自启、重启后就没了
@@ -434,18 +440,25 @@ adb shell "/data/local/tmp/xyao-su -c '/data/adb/ksud module install /data/local
     docs/VERIFY.md                 复核清单
     docs/BAKASU-ADAPT.md           BakaSU late-load 选型/流程/HKIP 适配与验证
     src/                           适配源码（xyaw00-port/port 的拷贝 + POC 增量）
+    src/selinux/permissive_types.h 本机策略白名单 permissive 域编号表
     src/mgr/rootmgr.{h,cpp}        root 管理器接入：签名窗口加载 ko、late-load、su overlay
-    build.ps1                      编译（NDK r23b clang++，--target=aarch64-linux-android31；NDK 目录读 ndk_path.txt）
+    modules/xyao_su_toggle/        可选临时 su 开关 KernelSU 模块源码
+    build.ps1                      编译（NDK r23b clang++，--target=aarch64-linux-android31；NDK 目录读 ndk_path.txt，缺失时回退 $env:ANDROID_NDK_ROOT）
     ndk_path.txt                   NDK 目录（本机）
     bin/xyao-poc-check             PoC #1
     bin/xyao-poc-shell             PoC #2
     bin/xyao-root-mgr              PoC + BakaSU late-load 的管理器构建
+    bin/xyao-su-toggle.zip         临时 su 开关模块打包产物
     scripts/poc-check.ps1          PoC #1 runner (pwsh 7)
     scripts/poc-shell.ps1          PoC #2 runner
     scripts/poc-shell-client.ps1   daemon 客户端
-    scripts/root-mgr.ps1           一键 BakaSU late-load（含预装 Manager / push / 状态门禁）
+    scripts/root-mgr.ps1           一键 BakaSU late-load（含预装 Manager / push / 状态门禁 / 自动软重启）
+    scripts/root-mgr-auto.ps1      无人值守等待重启循环重试脚本
     scripts/verify-root-mgr.ps1    Manager / su / module / cleanup 的独立复核
-    assets/bakasu/                 BakaSU.apk、libksud.so、bakasu-custom.ko、su、许可证与 manifest.json
+    scripts/verify_assets.py       资产、符号与 KO 静态核对脚本（支持 --assets-only / --fetch）
+    scripts/extract_sepolicy_types.py 从预编译 sepolicy 提取并生成 permissive_types.h
+    scripts/build-su-toggle-module.py 打包 bin/xyao-su-toggle.zip
+    assets/bakasu/                 BakaSU.apk、libksud.so、bakasu-custom.ko、su、patches/、README.md、许可证与 manifest.json
     assets/boot251/                251 的 boot.img、Image.raw、vmlinux.elf、symbols.kallsyms（本地，.gitignore）
     .gitignore                     /bin/ /logs/ __pycache__ 等
     assets/config.txt              设备内核 config

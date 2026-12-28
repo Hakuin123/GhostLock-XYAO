@@ -18,7 +18,7 @@
 
 当前主流程使用 `assets/bakasu/` 下 4 个运行时资产：
 
-- `bakasu-custom.ko`（429248 B）：基于官方 `v1.0.0`（`5a0e8dd6`）源码级适配并重编的 LKM（源码 commit `453234fc`，相对上游完整补丁归档于 `assets/bakasu/patches/xyao-bakasu-v1.0.0.patch`），加载参数 `allow_shell=1 borrowed_policy=1 borrowed_policy_addr=... borrowed_avc_addr=...`。
+- `bakasu-custom.ko`（429248 B）：基于官方 `v1.0.0`（`5a0e8dd6`）源码级适配并重编的 LKM（内嵌版本 `v1.0.0-549c15df-dirty@BakaSU`，相对上游完整补丁归档于 `assets/bakasu/patches/xyao-bakasu-v1.0.0.patch`），加载参数 `allow_shell=1 borrowed_policy=1 borrowed_policy_addr=... borrowed_avc_addr=...`。
 - `libksud.so`（6007496 B）：从官方 v1.0.0 APK 解出，执行 `insmod` 与 `late-load --allow-shell --package-name com.resukisu.resukisu`。
 - `BakaSU.apk`：官方 Manager（`com.resukisu.resukisu`，versionCode `35341`，入口 `org.bakasu.bakasu.ui.MainActivity`），在流程前置阶段用普通 adb 装好。
 - `su`（2648 B）：以 UAPI 7 重编的 su shim，经本 boot 临时 overlay 暴露到 `/system/bin/su`，调用 `KSU_IOCTL_GRANT_ROOT` 后 `exec /system/bin/sh`。
@@ -28,7 +28,7 @@
 - KO `vermagic` 为 `5.10.43 SMP preempt mod_unload modversions aarch64`，含 `borrowed_policy` 三个模块参数，`__versions` 大小为 0。
 - 231 个未定义导入符号在 XYAO `symbols.kallsyms` 中全部命中（缺失 0）；其中 61 个不在标准 ksymtab，走 `libksud.so` 运行时重定位路径。
 - 关键内核符号：`sig_enforce = 0xffffffc01333f0e8`、`selinux_state = 0xffffffc013731c68`、`init_thread_union = 0xffffffc012f64000`。
-- `task_struct` 偏移沿用 exploit 实测值（`tasks` `0x6c0`、`real_cred` `0x9b8`、`cred` `0x9c0`、`comm` `0x9d0`）；模块构建时的其余结构体偏移，以及编译器差异（XYAO 内核 BiSheng 15.0.4 与 ALN 模块 clang 15.0.7）带来的 CFI/LTO 兼容性**未做静态证明（未验证）**，以实机结果为准。
+- `task_struct` 偏移沿用 exploit 实测值（`tasks` `0x6c0`、`real_cred` `0x9b8`、`cred` `0x9c0`、`comm` `0x9d0`）；模块构建时的其余结构体偏移，以及编译器差异（XYAO 内核 BiSheng 15.0.4 与 XYAO 自编模块 clang 15.0.7）带来的 CFI/LTO 兼容性**未做静态证明（未验证）**，以实机结果为准。
 - 权威 SHA-256 与官方下载/解压来源统一记录在 [assets/bakasu/manifest.json](../assets/bakasu/manifest.json)，由 `scripts/verify_assets.py`、`scripts/root-mgr.ps1` 与 `scripts/verify-root-mgr.ps1` 共用；其中未修改的官方 `BakaSU.apk` 与 `libksud.so` 不进入 Git，运行 `root-mgr.ps1` 或 `verify_assets.py --assets-only --fetch` 时自动拉取/解压并校验。
 
 ---
@@ -40,8 +40,9 @@
 ```powershell
 pwsh -NoProfile -File .\build.ps1 -OutName xyao-root-mgr
 python .\scripts\verify_assets.py
-pwsh -NoProfile -File .\scripts\root-mgr.ps1               # 默认挂载 /system/bin overlay
-pwsh -NoProfile -File .\scripts\root-mgr.ps1 -NoSuOverlay  # 可选：跳过 /system/bin overlay，仅放 /data/local/tmp/xyao-su
+pwsh -NoProfile -File .\scripts\root-mgr.ps1                  # 默认挂载 /system/bin overlay，就绪后自动软重启
+pwsh -NoProfile -File .\scripts\root-mgr.ps1 -NoSuOverlay     # 可选：跳过 /system/bin overlay，仅放 /data/local/tmp/xyao-su
+pwsh -NoProfile -File .\scripts\root-mgr.ps1 -SkipSoftReboot  # 可选：跳过自动 ksud soft-reboot
 ```
 
 `root-mgr.ps1` 默认启用分核与消费窗口静默（consumer CPU 4、waiter CPU 8，源码中的默认值），运行前会检查 `Cpus_allowed_list` 含 4/8。
@@ -55,12 +56,12 @@ adb shell "/system/bin/su -c id"
 
 ### 2.2 宿主机脚本阶段（`scripts/root-mgr.ps1`）
 
-1. 调用 `python scripts/verify_assets.py --assets-only` 校验本地 4 个资产，检查设备在线、型号 `XYAO-W00` 与版本 `104.2.0.251`，等待 `sys.boot_completed=1`。
+1. 调用 `python scripts/verify_assets.py --assets-only --fetch` 自动补齐并校验本地 4 个资产，检查设备在线、型号 `XYAO-W00` 与版本 `104.2.0.251`，等待 `sys.boot_completed=1`。
 2. 门禁：读取 `boot_id` 与 `Cpus_allowed_list`（必须含默认分核用的 CPU 4、8），若 `boot_id` 与 `logs/root-mgr-last-boot.txt` 相同则拒绝（每 boot 仅允许一次 exploit）；若 `kernelsu` 已加载、`/system/bin/su` 或 `/mnt/xyao-su-overlay` 已存在则拒绝。
 3. 推送与缓存：按 MD5 将二进制与 4 个资产增量推送到跨 boot 缓存 `/data/local/tmp/xyao-asset-cache`，再在设备内复制到本次 boot 专属目录 `/data/local/tmp/xyao-mgr-<boot_id前8位>`。
 4. 预装 Manager：用普通 shell 权限检查 `pm path`、`versionCode=35341` 与已安装 `base.apk` 校验值；不满足时用 `adb install -r` 重装并复核（规避曾出现过的 PM 记录在但 `/data/app` 缺失的失效安装）。对 MainActivity 可解析性只查一次，锁屏下解析失败仅告警不阻塞；触发前 `am force-stop` Manager。
 5. 运行 `LEAK_ONLY=1` 获取 KASLR slide，写入 `logs/root-mgr-last-boot.txt`，触发一次 `XYAO_ROOT_MGR=1 XYAO_MGR_DIR=... SLIDE=0x...`。
-6. 看到 `XYAO_ROOT_MGR: READY` 后重启 Manager，轮询进程 pid 与 `[ksu_driver]` FD 就绪（上限 30s），随后调用 `scripts/verify-root-mgr.ps1 -WaitSeconds 0`；锁屏下若 `am start` 失败则自动加 `-SkipManagerCheck` 先验收核心 `su`，解锁后手动启动 Manager 再重新运行复核即可。
+6. 看到 `XYAO_ROOT_MGR: READY` 后默认执行 `ksud soft-reboot` 激活模块，等待新 `zygote64` PID 与 `sys.boot_completed=1`（上限 120s，传 `-SkipSoftReboot` 可跳过），随后重启 Manager，轮询进程 pid 与 `[ksu_driver]` FD 就绪（上限 30s），最后调用 `scripts/verify-root-mgr.ps1 -WaitSeconds 0`；锁屏下若 `am start` 失败则自动加 `-SkipManagerCheck` 先验收核心 `su`，解锁后手动启动 Manager 再重新运行复核即可。
 
 日志位置：宿主机 `logs/root-mgr-<时间>.log`、同 boot 门禁 `logs/root-mgr-last-boot.txt`、设备端 `$XYAO_MGR_DIR/late-load.log`。
 
@@ -76,13 +77,13 @@ adb shell "/system/bin/su -c id"
    - 签名窗口加载 KO：8 字节读改写将 `sig_enforce` 最低字节置 0，同时 fork guardian 子进程监听管道（父进程异常退出时兜底恢复为 1）；fork + exec `libksud.so insmod`，轮询 `/proc/modules` 直到 `kernelsu` 进入 `Live`，立刻恢复 `sig_enforce=1` 并回读验证，通知 guardian 退出。
    - late-load：以 root 运行 `libksud.so late-load --allow-shell --package-name com.resukisu.resukisu`，轮询 `/data/adb/ksud debug info` 返回 0，并等待后台 `late-load` daemon 退出（上限 15s）以避免末尾 `am force-stop` 与后续 Manager 启动竞态。
    - 临时 `su` overlay（默认）/ 受控路径 `su`（`XYAO_NO_SU_OVERLAY=1`）：
-     - 默认模式：在 `/mnt/xyao-su-overlay/{upper,work,merged}` 复制 `/system/bin` 属主与权限、放入 `upper/su`（`0:0 0755`），并用 `setxattr` 把 `upper` 目录与 `upper/su` 均标为 `u:object_r:system_file:s0`（避免 `netd` 等 Enforcing 进程访问 `/system/bin` 撞到 `tmpfs` 标签，以及普通 App 执行 `su` 撞到 `appdomain_tmpfs`）；挂载 overlay 到 `merged`，用 `uid=2000` 子进程试跑 `merged/sh -c id` 验证普通 shell 可遍历性，再 `mount --bind merged /system/bin`，随后按内核 `mount_list` LIFO 顺序依次调用 `ksud kernel umount add /mnt/xyao-su-overlay/merged --flags=2`、`ksud kernel umount add /system/bin --flags=2` 与 `ksud kernel notify-module-mounted`，由内核 `kernel_umount` 在未授权 App 启动时自动卸除这两处挂载。
+     - 默认模式：在 `/mnt/xyao-su-overlay/{upper,work,merged}` 复制 `/system/bin` 属主与权限、放入 `upper/su`（`0:0 0755`），并用 `setxattr` 把 `upper` 目录与 `upper/su` 均标为 `u:object_r:system_file:s0`（避免 `netd` 等 Enforcing 进程访问 `/system/bin` 撞到 `tmpfs` 标签，以及普通 App 执行 `su` 撞到 `appdomain_tmpfs`）；挂载 overlay 到 `merged`，用 `uid=2000` 子进程试跑 `merged/sh -c id` 验证普通 shell 可遍历性，再 `mount --bind merged /system/bin`，随后按内核 `mount_list` LIFO 顺序依次调用 `ksud kernel umount add /mnt/xyao-su-overlay/merged --flags=2`、`ksud kernel umount add /system/bin --flags=2` 与 `ksud kernel notify-module-mounted`，由内核 `kernel_umount` 在未授权 App 启动时自动卸除这两处挂载；同时主动 `unlink("/data/local/tmp/xyao-su")` 清理历史 `-NoSuOverlay` 残留（`root-mgr.ps1` 也会拒绝经 `-ExtraEnv` 覆写 `XYAO_NO_SU_OVERLAY`）。
      - 无全局 overlay 模式（`-NoSuOverlay` / `XYAO_NO_SU_OVERLAY=1`）：完全跳过 `/mnt/xyao-su-overlay` 与 `/system/bin` bind 挂载，仅将 `su` shim 部署至 `/data/local/tmp/xyao-su`（`0:2000 0750`），供 `root` 与 `adb shell` 调用，普通 App 同时受 SELinux（`shell_data_file`）与 Unix DAC 隔离而不可见；如需在设备端脱离电脑按需临时开关全局 `/system/bin/su`，可运行 `python scripts/build-su-toggle-module.py` 生成标准 KernelSU 模块 `bin/xyao-su-toggle.zip` 并刷入管理器，在模块卡片点击「操作（Action）」一键挂载/懒卸载。
 3. **收尾与常驻**：默认执行 `Prim2::cleanup_leak()`（无需 `XYAO_KEEP_LEAK=1`），`exec --verify` 完成权限自检后拉起 `@xyao-rootshell` daemon。
 
 ### 2.4 复核项与持久化边界
 
-`verify-root-mgr.ps1` 核验（完整通过共 18 项）：普通 adb shell 仍为 `uid=2000`、`kernelsu` Live、`/system/bin/su` 与 `/system/bin/sh` 校验值、普通 shell `/system/bin/su -c id` 返回 `uid=0`、PoC root daemon 可连、`/data/adb/ksud debug info` 为 `version=35341 / uapi_version=7 / lkm=true / late_load=true / runtime_mode=late-load`、Manager 安装路径与版本有效、Manager 进程持有 `[ksu_driver]` FD、init 挂载视图（`/proc/1/root/system/bin/`）可见 `su` 与原 `sh`，以及默认 cleanup 后三个 sysctl 权限 `644`、`user_reserve_kbytes=131072`、`admin_reserve_kbytes=8192`、`tcp_mem` 仍可读（只读残留）。
+`verify-root-mgr.ps1` 核验（默认模式完整通过共 18 项）：普通 adb shell 仍为 `uid=2000`、`kernelsu` Live、`/system/bin/su` 与 `/system/bin/sh` 校验值、普通 shell `/system/bin/su -c id` 返回 `uid=0`、PoC root daemon 可连、`/data/adb/ksud debug info` 为 `version=35341 / uapi_version=7 / lkm=true / late_load=true / runtime_mode=late-load`、Manager 安装路径与版本有效、Manager 进程持有 `[ksu_driver]` FD、init 挂载视图（`/proc/1/root/system/bin/`）可见 `su` 与原 `sh`，以及默认 cleanup 后三个 sysctl 权限 `644`、`user_reserve_kbytes=131072`、`admin_reserve_kbytes=8192`、`tcp_mem` 仍可读（只读残留）。`-NoSuOverlay` 模式完整通过共 21 项：改为校验 `/data/local/tmp/xyao-su` 哈希与 `750 0:2000` 权限、确认 `/system/bin/su` 与 `/mnt/xyao-su-overlay` 不存在且 init 挂载视图无 `su`。
 
 **持久化边界**：BakaSU late-load 仅在本次开机周期有效。重启后 LKM、ksud、Manager `[ksu_driver]` FD、overlay、白名单 permissive policy 与 root daemon 全部复位，需重新 exploit；`/data/adb` 残留文件不代表重启后仍有 root。
 
@@ -126,10 +127,10 @@ adb shell "/data/local/tmp/xyao-su -c '/data/adb/ksud module install /data/local
 
 #### 2.5.3 使用与复核
 
-进入 BakaSU Manager 的模块页，点击 `XYAO 临时 su 开关` 卡片上的「操作（Action）」：
+进入 BakaSU Manager 的模块页，点击 `Ghostlock-XYAO 临时 su 开关` 卡片上的「操作（Action）」：
 
-- 当前无 `/system/bin/su` 时：模块创建 `/mnt/xyao-su-overlay/{upper,work,merged}`，挂载 overlay 并绑定到 `/system/bin`。
-- 当前已有 `/system/bin/su` 时：模块识别到 `xyao-su-overlay`，执行 `umount -l /system/bin` 并清理临时目录；若该 overlay 由默认 `root-mgr.ps1` 创建，也会一并关闭，再次点击即由模块重新挂载。
+- 当前无 `/system/bin/su` 时：模块创建 `/mnt/xyao-su-overlay/{upper,work,merged}`，挂载 overlay 并绑定到 `/system/bin`，并更新 `module.prop` 状态描述。
+- 当前已有 `/system/bin/su` 时：模块识别到 `xyao-su-overlay`，通过 `nsenter -t 1 -m --` 依次执行 `umount -l /system/bin` 与 `umount -l /mnt/xyao-su-overlay/merged`，清理临时目录并更新 `module.prop` 状态描述；若该 overlay 由默认 `root-mgr.ps1` 创建，也会一并关闭，再次点击即由模块重新挂载。
 
 挂载后可复核：
 
@@ -176,7 +177,7 @@ hkip_check_gid_root+0xc4/0xdc
 
 ### 3.2 源码级适配（v1.0.0）与原二进制补丁演进
 
-当前 v1.0.0（源码 commit `453234fc`，显式固定 `KSU_VERSION=35341`，相对上游 `5a0e8dd6` 完整补丁见 `assets/bakasu/patches/xyao-bakasu-v1.0.0.patch`）已从早期 ALN v7 的二进制指令补丁升级为基于官方 `v1.0.0`（`5a0e8dd6`）的源码级适配（共 18 个内核文件）：
+当前 v1.0.0（源码 commit `549c15df`，显式固定 `KSU_VERSION=35341`，相对上游 `5a0e8dd6` 完整补丁见 `assets/bakasu/patches/xyao-bakasu-v1.0.0.patch`）已从早期 ALN v7 的二进制指令补丁升级为基于官方 `v1.0.0`（`5a0e8dd6`）的源码级适配（共 18 个内核文件）：
 
 - **借用策略与 `sys_enter` 路径**：保留 `borrowed_policy*` 预检、跳过 policydb 复制与 syscall 表修改；借用模式仅注册 `sys_enter` tracepoint，在 `__NR_setresuid` 分支为授权 App 开启 reboot seccomp 缓存、为 Manager 安装 FD 并调用 `ksu_mark_manager(ruid)`，在 `__NR_reboot` 分支走 reboot magic。
 - **`kernel_umount` 接回与 HKIP 安全切凭据**：借用模式单独注册 `ksu_kernel_umount_init()`；`sys_enter(__NR_setresuid)` 对非授权普通 App / `WEBVIEW_ZYGOTE_UID` / `is_isolated_process` 通过 `kzalloc(GFP_ATOMIC)` + `task_work_add(..., TWA_RESUME)` 延迟到返回用户态前的可睡眠上下文卸载（避免原子上下文睡眠）；`ksu_handle_umount()` 在借用模式以 `prepare_creds()` ×2 + `setup_selinux(ksu_active_context(), root_cred)` + `commit_creds(root_cred)` → `try_umount` → `commit_creds(restore_cred)` 替代 `override_creds(ksu_cred)`，经合法 HVC 对称更新华为 HKIP 位图，避免 `kern_path`/`path_umount` 触达 `hkip_check_uid_root`/`hkip_check_gid_root` 触发 panic。
@@ -201,15 +202,14 @@ hkip_check_gid_root+0xc4/0xdc
 ### 3.4 已知风险与未验证项
 
 - **长期稳定性（未验证）**：目前仅完成单次完整 boot 的核心链路与 `packages.list` 回归，未做长时间/多场景压测。
-- **其他 HKIP 路径（推断/未验证）**：全内核扫描 `hkip_check_uid_root` 有 21 处、`hkip_check_gid_root` 有 4 处调用；BakaSU 全仓 17 处 `override_creds(ksu_cred)` 中，`sucompat` 在 borrowed-policy 下未启用，`init`/`ksud`/`su` 路径已有位图或走 `commit_creds`，但 `dynamic_manager` 的同步 `track_throne`（本流程未调用）及挂模块时的 `kernel_umount` 仍存在同类风险（推断，未实机验证）。
+- **其他 HKIP 路径（保守提示）**：全内核扫描 `hkip_check_uid_root` 有 21 处、`hkip_check_gid_root` 有 4 处调用；BakaSU 全仓 17 处 `override_creds(ksu_cred)` 中，`sucompat` 在 borrowed-policy 下未启用，`init`/`ksud`/`su` 路径已有位图或走 `commit_creds`，`dynamic_manager` 已拒绝非 GET 写操作（返回 `-EOPNOTSUPP`），`kernel_umount` 已改用双 `prepare_creds()` + `commit_creds()` 并经实机 22+ 次 `handle umount` 零 HKIP panic 回归验证；其余尚未在实机触发过的边界路径仍保持保守风险提示。
 - **普通第三方 App 授权（修复后）**：`permissive_map` 仅放行最小系统域白名单（`shell` / `init` / `zygote` / `system_server` / `installd`），各 App 域与 `netd` 保持 Enforcing；`/system/bin/su` 与 `upper` 目录在 overlay 中均标为 `system_file`，使 `untrusted_app` / `untrusted_app_25/_27/_29` 均可执行 shim，是否授予 root 完全由 KernelSU 的 UID 白名单决定（未授权 App 实测得到 `KernelSU GRANT_ROOT rejected`）。当前解锁态实机验收已通过完整 18/18 检查（含 Manager `[ksu_driver]` FD）。
-- **解锁态 Manager 就绪轮询（未验证）**：2026-12-23 `root-mgr.ps1` 的 pid + FD 轮询优化在锁屏测试中退回 `-SkipManagerCheck`，解锁态正向命中尚未实测。
 - **运行约束**：不要写 `/sys/fs/selinux/load` 或重载 policy；内存白名单 permissive 副本下 `getenforce` 仍可能显示 `Enforcing`；签名窗口内 `sig_enforce=0`，异常时由 guardian 尝试恢复或随 panic 重启复位。
 
 ### 3.5 审查与复现入口
 
-- `research/bakasu-adapt/` 离线产物与脚本：
-  - `AUDIT.txt`、`DISASM-PATCH-DIFF.txt`、`candidate-meta.json`：审计输出、反汇编 diff 与元数据；
-  - `tools/build_candidate.py`、`tools/audit_candidate.py`：补丁生成与审计脚本；
-  - `source-proposal/xyaw00-disable-pkg-observer-throne.patch`：源码级补丁建议（**未编译/未验证**，供未来自编 KO 参考）；
-  - `disasm/`、`upstream-full/`：XYAO HKIP/KO 反汇编与 BakaSU 上游源码归档（GPL-3.0）。
+- 源码级内核适配补丁与构建配置（已入库）：
+  - [assets/bakasu/patches/xyao-bakasu-v1.0.0.patch](../assets/bakasu/patches/xyao-bakasu-v1.0.0.patch)：相对 BakaSU 上游 `v1.0.0`（`5a0e8dd6`）的 18 个内核文件完整补丁；
+  - [assets/bakasu/patches/xyao-104.2.0.251.config](../assets/bakasu/patches/xyao-104.2.0.251.config)：对齐 XYAO 104.2.0.251 的内核编译配置；
+  - [assets/bakasu/manifest.json](../assets/bakasu/manifest.json) 与 [assets/bakasu/README.md](../assets/bakasu/README.md)：权威资产哈希、来源与编译说明；
+  - [scripts/verify_assets.py](../scripts/verify_assets.py)：一键静态核对 4 项运行时资产 SHA-256、KO `vermagic` / `borrowed_policy*` 参数 / 231 个未定义符号命中与关键 XYAO 内核符号。

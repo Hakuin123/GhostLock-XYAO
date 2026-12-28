@@ -16,7 +16,7 @@
 
 - **PoC #1（权限自检）**：运行 `pwsh -File .\scripts\poc-check.ps1`，走完 8 步后输出 `XYAO_POC_CHECK: PASS (uid=0 euid=0)`（表示拿到 `uid=0`、完整 `capabilities`（Linux 细分特权）且能写入 root 专属文件），然后自动退出。
 - **PoC #2（临时 root 命令行）**：运行 `pwsh -File .\scripts\poc-shell.ps1`，成功后会启动一个 `daemon`（后台常驻服务进程）并输出 `[persist] daemon pid N`，接着用 `.\scripts\poc-shell-client.ps1` 连接即可拿到 root shell。
- - **（可选）root 权限管理器（BakaSU late-load）**：运行 `pwsh -File .\scripts\root-mgr.ps1`，在本次 boot 内加载 BakaSU LKM、启动 ksud、安装 Manager，并让普通 adb shell 可直接调用 `/system/bin/su`。
+- **（可选）root 权限管理器（BakaSU late-load）**：运行 `pwsh -File .\scripts\root-mgr.ps1`，预装 Manager、在本次 boot 内加载 BakaSU LKM、启动 ksud 并默认执行一次软重启以激活模块，让普通 adb shell 可直接调用 `/system/bin/su`。
 
 ## 逐步操作指南
 
@@ -38,7 +38,7 @@ python .\scripts\verify_assets.py
 ```powershell
 pwsh -File .\scripts\poc-check.ps1
 ```
-- **成功表现**：依次打印 `[XYAO-PROGRESS] (1/8)` 到 `(8/8)`，最后出现 `XYAO_POC_CHECK: PASS (uid=0 euid=0)` 与 `[+] PASS  -- log: ...`。
+- **成功表现**：依次打印 `[XYAO-PROGRESS] (1/8)` 到 `(8/8)`，最后出现 `XYAO_POC_CHECK: PASS (uid=0 euid=0)` 与 `[+] PASS: 提权与权限查验通过 -- 完整日志: ...`。
 
 **选项 B：验证后直接获取可交互 root shell（PoC #2）**
 ```powershell
@@ -48,11 +48,12 @@ pwsh -File .\scripts\poc-shell.ps1
 
 **选项 C（可选）：接入 BakaSU late-load root 权限管理器**
 ```powershell
-pwsh -NoProfile -File .\scripts\root-mgr.ps1               # 默认：挂载临时 /system/bin overlay 暴露 /system/bin/su
-pwsh -NoProfile -File .\scripts\root-mgr.ps1 -NoSuOverlay  # 无全局 overlay：不改 /system/bin，仅放受控 /data/local/tmp/xyao-su
+pwsh -NoProfile -File .\scripts\root-mgr.ps1                  # 默认：挂载临时 /system/bin overlay，就绪后自动软重启
+pwsh -NoProfile -File .\scripts\root-mgr.ps1 -NoSuOverlay     # 无全局 overlay：不改 /system/bin，仅放受控 /data/local/tmp/xyao-su
+pwsh -NoProfile -File .\scripts\root-mgr.ps1 -SkipSoftReboot  # 跳过自动 ksud soft-reboot
 ```
-> 命令行用法参见：[docs/XYAO-W00-ROOT-FLOW.md#9.4](docs/XYAO-W00-ROOT-FLOW.md#94-可选bakaSU-late-load-root-管理器)
-- **成功表现**：`XYAO_ROOT_MGR: READY` → `XYAO_POC_CHECK: PASS` → `[persist] daemon pid N` → `XYAO_ROOT_MGR_VERIFY: PASS (...)`；成功后可用 `pwsh -NoProfile -File .\scripts\verify-root-mgr.ps1` 与 `adb shell '/system/bin/su -c id'` 复核（若使用了 `-NoSuOverlay`，复核命令加 `-NoSuOverlay`，ADB 侧改用 `adb shell '/data/local/tmp/xyao-su -c id'`）。
+> 命令行用法参见：[docs/XYAO-W00-ROOT-FLOW.md#9.4](docs/XYAO-W00-ROOT-FLOW.md#94-可选bakasu-late-load-root-管理器)
+- **成功表现**：`XYAO_ROOT_MGR: READY` → `XYAO_POC_CHECK: PASS` → `[persist] daemon pid N` → 自动执行 `ksud soft-reboot`（屏幕短暂软重启，可用 `-SkipSoftReboot` 跳过）→ `XYAO_ROOT_MGR_VERIFY: PASS (...)`；成功后可用 `pwsh -NoProfile -File .\scripts\verify-root-mgr.ps1` 与 `adb shell '/system/bin/su -c id'` 复核（若使用了 `-NoSuOverlay`，复核命令加 `-NoSuOverlay`，ADB 侧改用 `adb shell '/data/local/tmp/xyao-su -c id'`）。
 - 该模式在第 8 步（默认 cleanup 之前）加载经 XYAO HKIP 适配的 BakaSU v1.0.0（35341 / UAPI 7）LKM、运行 `late-load` 并经本 boot 临时 overlay 提供 `/system/bin/su`（仅本 boot 有效、非开机自启）；选型、完整流程、HKIP 适配与实机回归详见 [docs/BAKASU-ADAPT.md](docs/BAKASU-ADAPT.md)。
 - **可选：临时 su 开关模块**：准备并刷入后可在 BakaSU Manager 中按需挂载或懒卸载 `/system/bin/su`：
   ```powershell
@@ -74,13 +75,15 @@ pwsh -File .\scripts\poc-shell-client.ps1             # 进入交互式 root she
 
 由于内核竞态存在随机性，并非每次都能一次成功。如果脚本未输出成功标志：
 1. 在电脑运行 `adb devices -l` 检查设备是否还在线。
-2. **如果还有设备**：说明还没真正破坏内核状态，可在**同一次开机内**直接再跑一遍命令。
+2. **如果还有设备**：
+   - 运行 `poc-check.ps1` / `poc-shell.ps1` 且未破坏内核状态时，可在**同一次开机内**直接再跑一遍。
+   - 运行 `root-mgr.ps1` 时，一旦进入提权阶段就会记录当前 `boot_id` 到 `logs/root-mgr-last-boot.txt`，即使设备未自动重启，同 boot 再次运行也会被防重入门禁拦截（exit 3），需手动重启后再试（循环重试可用 `scripts/root-mgr-auto.ps1`）。
 3. **如果设备掉线**：失败后设备通常会自动重启，等待开机后再重新运行即可。若卡死可长按「音量下 + 电源键」强制重启。
 
 ## 成功之后要注意什么
 
 - **同一开机周期内严禁再跑**：一旦成功拿到过权限，在**这一次开机内不要再次运行** `poc-check.ps1` 或 `poc-shell.ps1`，否则必定死机。
- - `root-mgr.ps1` 已把最近消费过 exploit 的 boot_id 写到 `logs/root-mgr-last-boot.txt`，同一 boot 再跑会在触发前被拒绝。
+- `root-mgr.ps1` 已把最近消费过 exploit 的 boot_id 写到 `logs/root-mgr-last-boot.txt`，同一 boot 再跑会在触发前被拒绝。
 - **重启即恢复原状**：后台 `daemon` 仅存活到关机或重启；平板重启后所有权限与系统文件改动全部失效，下次需要时请重新执行流程。
 
 ## 安全风险说明
@@ -95,13 +98,13 @@ pwsh -File .\scripts\poc-shell-client.ps1             # 进入交互式 root she
 | [docs/XYAO-W00-ROOT-FLOW.md](docs/XYAO-W00-ROOT-FLOW.md) | **技术主文档**：完整讲解漏洞原理、偏移推导、8 步流程、可靠性与默认优化、命令行用法与残留风险。 |
 | [docs/VERIFY.md](docs/VERIFY.md) | **复核清单**：每条技术结论与二进制数据的独立验证命令和证据对照。 |
 | [docs/BAKASU-ADAPT.md](docs/BAKASU-ADAPT.md) | **root 管理器与 HKIP 适配**：BakaSU late-load 的选型、运行流程、HKIP 补丁与持久化边界。 |
-| `scripts/`、`bin/`、`src/` | PowerShell 7 运行脚本、PoC 与 root 管理器二进制及适配源码。 |
+| `scripts/`、`bin/`、`src/`、`build.ps1` | PowerShell 7 运行脚本（含自动循环重试 `root-mgr-auto.ps1`）、PoC 与 root 管理器二进制、适配源码及 NDK 构建脚本。 |
+| `modules/xyao_su_toggle/` | 可选临时 `su` 开关 KernelSU 模块源码（由 `scripts/build-su-toggle-module.py` 打包为 `bin/xyao-su-toggle.zip`）。 |
 | `assets/boot251/`、`assets/upstream/` | 实机导出的 4.2.0.251 内核镜像/符号，以及 Linux 5.10.43 上游参考源码。 |
 | `assets/bakasu/` | BakaSU Manager APK、`libksud.so`、XYAO 适配 ko、`su` shim、许可证与 `manifest.json`。 |
 
 ## 致谢
 
-**致谢**：
 - @natsuu233 — [GhostLock / GhostLock-BRE](https://github.com/natsuu233/GhostLock-BRE)（上游原始工程）
 - [Misaka-Zhao/CVE-2026-43499-ALN](https://github.com/Misaka-Zhao/CVE-2026-43499-ALN)（同 SoC 参考）
 - [tiann/KernelSU](https://github.com/tiann/KernelSU)（KernelSU 内核模块与管理框架）
