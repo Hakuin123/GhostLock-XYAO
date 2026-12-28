@@ -85,6 +85,64 @@ adb shell "/system/bin/su -c id"
 
 **持久化边界**：BakaSU late-load 仅在本次开机周期有效。重启后 LKM、ksud、Manager `[ksu_driver]` FD、overlay、白名单 permissive policy 与 root daemon 全部复位，需重新 exploit；`/data/adb` 残留文件不代表重启后仍有 root。
 
+### 2.5 可选：临时 su 开关模块
+
+`xyao_su_toggle` 是一个标准 KernelSU 模块，用于在设备端按需挂载或懒卸载全局 `/system/bin/su`。模块本身不负责获取 root，只有 BakaSU Manager 正常运行在当前 boot 时，「操作（Action）」按钮才可用。
+
+#### 2.5.1 准备 ZIP
+
+在工作区根目录执行：
+
+```powershell
+python .\scripts\verify_assets.py
+python .\scripts\build-su-toggle-module.py
+Get-Item .\bin\xyao-su-toggle.zip | Select-Object Length, FullName
+```
+
+`verify_assets.py` 会确保 `assets/bakasu/su` 存在并与 `manifest.json` 匹配；打包脚本会再次校验 `su` 的 SHA-256，并把模块脚本统一转为 UNIX LF 换行、写入可执行权限。制品默认输出到 `bin\xyao-su-toggle.zip`，也可通过 `python .\scripts\build-su-toggle-module.py -o <路径>` 指定位置。
+
+#### 2.5.2 刷入设备
+
+先推送到设备临时目录：
+
+```powershell
+adb push .\bin\xyao-su-toggle.zip /data/local/tmp/xyao-su-toggle.zip
+```
+
+推荐在 BakaSU Manager 中刷入：打开「模块 → 安装」，选择 `/data/local/tmp/xyao-su-toggle.zip` 并按提示完成安装。
+
+也可在当前 boot 已 root 时使用 `ksud` 命令行刷入：
+
+```powershell
+# 默认 overlay 模式
+adb shell "/system/bin/su -c '/data/adb/ksud module install /data/local/tmp/xyao-su-toggle.zip'"
+
+# -NoSuOverlay 模式
+adb shell "/data/local/tmp/xyao-su -c '/data/adb/ksud module install /data/local/tmp/xyao-su-toggle.zip'"
+```
+
+首次安装后，若管理器提示需要重启，执行一次完整重启使模块落盘；随后重新运行 `root-mgr.ps1` 加载 BakaSU late-load。若模块此前已安装并完成重启落盘，后续每个 late-load boot 只需重新运行 `root-mgr.ps1`，无需重复刷 ZIP。
+
+#### 2.5.3 使用与复核
+
+进入 BakaSU Manager 的模块页，点击 `XYAO 临时 su 开关` 卡片上的「操作（Action）」：
+
+- 当前无 `/system/bin/su` 时：模块创建 `/mnt/xyao-su-overlay/{upper,work,merged}`，挂载 overlay 并绑定到 `/system/bin`。
+- 当前已有 `/system/bin/su` 时：模块识别到 `xyao-su-overlay`，执行 `umount -l /system/bin` 并清理临时目录；若该 overlay 由默认 `root-mgr.ps1` 创建，也会一并关闭，再次点击即由模块重新挂载。
+
+挂载后可复核：
+
+```powershell
+adb shell '/system/bin/su -c id'
+adb shell 'test -x /system/bin/su && test -d /mnt/xyao-su-overlay && echo ON'
+```
+
+关闭后可复核：
+
+```powershell
+adb shell 'test ! -e /system/bin/su && test ! -e /mnt/xyao-su-overlay && echo OFF'
+```
+
 ---
 
 ## 3. 适配做了什么

@@ -54,6 +54,13 @@ pwsh -NoProfile -File .\scripts\root-mgr.ps1 -NoSuOverlay  # 无全局 overlay�
 > 命令行用法参见：[docs/XYAO-W00-ROOT-FLOW.md#9.4](docs/XYAO-W00-ROOT-FLOW.md#94-可选bakaSU-late-load-root-管理器)
 - **成功表现**：`XYAO_ROOT_MGR: READY` → `XYAO_POC_CHECK: PASS` → `[persist] daemon pid N` → `XYAO_ROOT_MGR_VERIFY: PASS (...)`；成功后可用 `pwsh -NoProfile -File .\scripts\verify-root-mgr.ps1` 与 `adb shell '/system/bin/su -c id'` 复核（若使用了 `-NoSuOverlay`，复核命令加 `-NoSuOverlay`，ADB 侧改用 `adb shell '/data/local/tmp/xyao-su -c id'`）。
 - 该模式在第 8 步（默认 cleanup 之前）加载经 XYAO HKIP 适配的 BakaSU v1.0.0（35341 / UAPI 7）LKM、运行 `late-load` 并经本 boot 临时 overlay 提供 `/system/bin/su`（仅本 boot 有效、非开机自启）；选型、完整流程、HKIP 适配与实机回归详见 [docs/BAKASU-ADAPT.md](docs/BAKASU-ADAPT.md)。
+- **可选：临时 su 开关模块**：准备并刷入后可在 BakaSU Manager 中按需挂载或懒卸载 `/system/bin/su`：
+  ```powershell
+  python .\scripts\verify_assets.py
+  python .\scripts\build-su-toggle-module.py
+  adb push .\bin\xyao-su-toggle.zip /data/local/tmp/xyao-su-toggle.zip
+  ```
+  打开 BakaSU Manager 的「模块 → 安装」，选择 `/data/local/tmp/xyao-su-toggle.zip`。首次安装若管理器提示需要重启，完整重启后重新运行 `root-mgr.ps1`，在模块卡片点击「操作（Action）」即可切换。完整步骤见 [docs/BAKASU-ADAPT.md#25-可选临时-su-开关模块](docs/BAKASU-ADAPT.md#25-可选临时-su-开关模块)。
 
 ### 第 3 步：连入 root shell（仅选项 B 需要）
 

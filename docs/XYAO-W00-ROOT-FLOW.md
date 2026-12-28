@@ -386,6 +386,26 @@ dup2 到 0/1/2 → setgid(0); setuid(0) → execve("/system/bin/sh","sh","-i")�
 
 在 exploit 第 8 步（`cleanup_leak()` 之前）通过签名短窗口加载经 XYAO HKIP 适配的 `bakasu-custom.ko`、执行 `libksud.so late-load` 并经临时 overlay 暴露 `/system/bin/su`，随后正常 cleanup、默认触发 `ksud soft-reboot`（等待新 `zygote64` 与 `sys.boot_completed=1` 恢复，`-SkipSoftReboot` 可跳过）并启动复核脚本 `scripts/verify-root-mgr.ps1`；仅本 boot 有效，同 boot 限一次。完整选型、接入细节、HKIP 补丁与实机回归证据见 [docs/BAKASU-ADAPT.md](BAKASU-ADAPT.md)。
 
+#### 9.4.2 **临时 su 开关模块**
+
+如需在设备端按需挂载或懒卸载全局 `/system/bin/su`，先构建并推送临时 su 开关模块：
+
+```powershell
+python .\scripts\verify_assets.py
+python .\scripts\build-su-toggle-module.py
+adb push .\bin\xyao-su-toggle.zip /data/local/tmp/xyao-su-toggle.zip
+```
+
+随后在 BakaSU Manager 的「模块 → 安装」中选择 `/data/local/tmp/xyao-su-toggle.zip`。也可在当前 boot 已 root 时用命令行刷入：
+
+```powershell
+adb shell "/system/bin/su -c '/data/adb/ksud module install /data/local/tmp/xyao-su-toggle.zip'"
+# -NoSuOverlay 模式改用：
+adb shell "/data/local/tmp/xyao-su -c '/data/adb/ksud module install /data/local/tmp/xyao-su-toggle.zip'"
+```
+
+首次安装若管理器提示需要重启，完整重启后重新运行 `root-mgr.ps1`；进入 late-load 后，在模块卡片点击「操作（Action）」即可切换 `/system/bin/su`。完整说明见 [docs/BAKASU-ADAPT.md#25-可选临时-su-开关模块](BAKASU-ADAPT.md#25-可选临时-su-开关模块)。
+
 ---
 
 ## 10. 风险与限制
