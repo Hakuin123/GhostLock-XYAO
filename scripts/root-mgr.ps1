@@ -98,7 +98,7 @@ $modLine = (& adb @adbArgs shell 'grep "^kernelsu " /proc/modules' 2>&1 | Out-St
 if ($modLine -match '^kernelsu ') { Fail "kernelsu 模块已经加载（同 boot 已用过）；请手动重启" }
 & adb @adbArgs shell 'test -e /system/bin/su' | Out-Null
 if ($LASTEXITCODE -eq 0) { Fail '/system/bin/su 已存在；同 boot 不重复挂载' }
-& adb @adbArgs shell 'test -e /mnt/xyaw00-su-overlay' | Out-Null
+& adb @adbArgs shell 'test -e /mnt/xyao-su-overlay' | Out-Null
 if ($LASTEXITCODE -eq 0) { Fail 'overlay 目录已存在；同 boot 不重复挂载' }
 Mark-Stage 'safety_checks'
 

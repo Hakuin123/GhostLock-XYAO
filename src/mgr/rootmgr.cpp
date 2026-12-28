@@ -43,7 +43,7 @@ bool init_mgr_paths() {
     g_late_log = g_mgr_dir + "/late-load.log";
     return true;
 }
-constexpr const char *P_OVERLAY = "/mnt/xyaw00-su-overlay";
+constexpr const char *P_OVERLAY = "/mnt/xyao-su-overlay";
 constexpr const char *P_PRIVATE_SU = "/data/local/tmp/xyao-su";
 constexpr const char *MGR_PACKAGE = "com.resukisu.resukisu";
 constexpr const char *P_KSUD_DEBUG = "/data/adb/ksud";

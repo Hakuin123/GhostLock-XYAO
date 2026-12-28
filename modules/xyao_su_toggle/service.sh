@@ -7,7 +7,7 @@ PROP="$MODDIR/module.prop"
 INTRO='按需挂载/懒卸载全局 /system/bin/su 临时 overlay'
 
 is_overlay_active() {
-    grep -Eq ' /system/bin .*(xyao-su-overlay|xyaw00-su-overlay)' /proc/1/mountinfo 2>/dev/null
+    grep -Eq ' /system/bin .*xyao-su-overlay' /proc/1/mountinfo 2>/dev/null
 }
 
 # 用纯 POSIX shell + printf 原样写入字面 \n，避免 awk/sed 把 \n 展开成物理换行破坏 module.prop。

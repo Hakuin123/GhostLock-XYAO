@@ -100,7 +100,7 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
 - 交叉佐证：用设备 `/system/bin/secilc -c 32` 以平台 31.0 CIL 重编的 v32 策略对比原厂 v30，`type < 2094` 的 2093 个编号完全一致，上述全部目标域均落在稳定前缀内。
 - 注意 `/sys/fs/selinux/policyvers` 返回 `33` 是内核 `POLICYDB_VERSION_MAX` 上限而非加载策略文件版本；运行期仅能挡住不同代际内核，换固件必须重新提取编号表并实机核对。
 - 实机核对（`root-mgr.ps1` 含 soft-reboot 后）：
-  - `ls -ldZ /system/bin /mnt/xyaw00-su-overlay/upper /mnt/xyaw00-su-overlay/merged /system/bin/su` 均应为 `u:object_r:system_file:s0`；
+  - `ls -ldZ /system/bin /mnt/xyao-su-overlay/upper /mnt/xyao-su-overlay/merged /system/bin/su` 均应为 `u:object_r:system_file:s0`；
   - `ps -AZ` 可见 `zn-daemon`、`zn-nsdaemon-zygote*`、`zn-companion64`、`lspd` 在线，且 `/data/adb/modules/zygisksu/disable` 与 `/data/adb/zygisksu/.abort_msg` 不存在；
   - 使用 `research/app_scope_probe.c` 编译探针以 `untrusted_app`（如 UID 10242）直接切换 `/proc/self/attr/current` 探测：`/proc/modules`、`/proc/kallsyms`、`/proc/net/unix`、`/sys/fs/selinux/policy` 均应返回 `errno=13 (Permission denied)`，未授权 UID 执行 `/system/bin/su` 返回 `KernelSU GRANT_ROOT rejected`（exit 126）。
 

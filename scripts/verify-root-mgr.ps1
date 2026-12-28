@@ -49,8 +49,8 @@ if ($NoSuOverlay) {
     $sysSuAbsent = (Sh 'test ! -e /system/bin/su && echo ABSENT || echo PRESENT').Trim()
     Result '/system/bin/su 不存在（无全局 overlay）' ($sysSuAbsent -eq 'ABSENT') $sysSuAbsent
 
-    $ovAbsent = (Sh 'test ! -e /mnt/xyaw00-su-overlay && test ! -e /mnt/xyao-su-overlay && echo ABSENT || echo PRESENT').Trim()
-    $ovMountCnt = (Sh 'grep -Ec "xyaw00-su-overlay|xyao-su-overlay" /proc/self/mountinfo || true').Trim()
+    $ovAbsent = (Sh 'test ! -e /mnt/xyao-su-overlay && echo ABSENT || echo PRESENT').Trim()
+    $ovMountCnt = (Sh 'grep -Ec "xyao-su-overlay" /proc/self/mountinfo || true').Trim()
     Result '无临时 su overlay 目录与挂载' (($ovAbsent -eq 'ABSENT') -and ($ovMountCnt -eq '0')) "dir=$ovAbsent mounts=$ovMountCnt"
 
     $shHash = (Sh 'sha256sum /system/bin/sh').Trim()

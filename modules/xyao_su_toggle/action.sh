@@ -45,12 +45,12 @@ update_desc() {
 }
 
 has_system_bin_overlay() {
-    grep -Eq ' /system/bin .*(xyao-su-overlay|xyaw00-su-overlay)' /proc/1/mountinfo 2>/dev/null
+    grep -Eq ' /system/bin .*xyao-su-overlay' /proc/1/mountinfo 2>/dev/null
 }
 
 count_our_overlays() {
     local cnt
-    cnt="$(grep -Ec 'xyao-su-overlay|xyaw00-su-overlay' /proc/1/mountinfo 2>/dev/null || true)"
+    cnt="$(grep -Ec 'xyao-su-overlay' /proc/1/mountinfo 2>/dev/null || true)"
     printf '%s' "${cnt:-0}"
 }
 
@@ -77,29 +77,26 @@ do_unmount() {
         echo "[1/3] /system/bin 未挂临时 overlay ... 跳过"
     fi
 
-    # [2/3] 懒卸载 merged 并清理临时目录（同时兼容 xyao-su-overlay 与 xyaw00-su-overlay）。
-    local d
-    for d in /mnt/xyao-su-overlay /mnt/xyaw00-su-overlay; do
-        if grep -q " $d/merged " /proc/1/mountinfo 2>/dev/null; then
-            if $NSENTER umount -l "$d/merged"; then
-                echo "[2/3] 懒卸载 $d/merged ... 成功"
-            else
-                echo "[2/3] 懒卸载 $d/merged ... 失败"
-                echo "[-] 取消挂载失败：umount -l $d/merged 返回错误"
-                return 1
-            fi
+    # [2/3] 懒卸载 merged 并清理临时目录。
+    if grep -q " $BASE/merged " /proc/1/mountinfo 2>/dev/null; then
+        if $NSENTER umount -l "$BASE/merged"; then
+            echo "[2/3] 懒卸载 $BASE/merged ... 成功"
+        else
+            echo "[2/3] 懒卸载 $BASE/merged ... 失败"
+            echo "[-] 取消挂载失败：umount -l $BASE/merged 返回错误"
+            return 1
         fi
-        if [ -e "$d" ]; then
-            rm -rf "$d" 2>/dev/null || true
-        fi
-    done
+    fi
+    if [ -e "$BASE" ]; then
+        rm -rf "$BASE" 2>/dev/null || true
+    fi
     echo "[2/3] 清理临时 overlay 目录 ... 完成"
 
     # [3/3] 取消挂载后逐项复核
     local remain_mounts su_ok dir_ok
     remain_mounts="$(count_our_overlays)"
     if [ ! -e /system/bin/su ]; then su_ok="是"; else su_ok="否"; fi
-    if [ ! -e /mnt/xyao-su-overlay ] && [ ! -e /mnt/xyaw00-su-overlay ]; then dir_ok="是"; else dir_ok="否"; fi
+    if [ ! -e "$BASE" ]; then dir_ok="是"; else dir_ok="否"; fi
 
     echo "[3/3] 取消挂载后复核："
     echo "  - /system/bin/su 已移除：$su_ok"

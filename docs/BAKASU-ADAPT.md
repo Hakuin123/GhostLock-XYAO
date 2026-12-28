@@ -55,7 +55,7 @@ adb shell "/system/bin/su -c id"
 ### 2.2 宿主机脚本阶段（`scripts/root-mgr.ps1`）
 
 1. 调用 `python scripts/verify_assets.py --assets-only` 校验本地 4 个资产，检查设备在线、型号 `XYAO-W00` 与版本 `104.2.0.251`，等待 `sys.boot_completed=1`。
-2. 门禁：读取 `boot_id` 与 `Cpus_allowed_list`（必须含默认分核用的 CPU 4、8），若 `boot_id` 与 `logs/root-mgr-last-boot.txt` 相同则拒绝（每 boot 仅允许一次 exploit）；若 `kernelsu` 已加载、`/system/bin/su` 或 `/mnt/xyaw00-su-overlay` 已存在则拒绝。
+2. 门禁：读取 `boot_id` 与 `Cpus_allowed_list`（必须含默认分核用的 CPU 4、8），若 `boot_id` 与 `logs/root-mgr-last-boot.txt` 相同则拒绝（每 boot 仅允许一次 exploit）；若 `kernelsu` 已加载、`/system/bin/su` 或 `/mnt/xyao-su-overlay` 已存在则拒绝。
 3. 推送与缓存：按 MD5 将二进制与 4 个资产增量推送到跨 boot 缓存 `/data/local/tmp/xyaw00-asset-cache`，再在设备内复制到本次 boot 专属目录 `/data/local/tmp/xyaw00-mgr-<boot_id前8位>`。
 4. 预装 Manager：用普通 shell 权限检查 `pm path`、`versionCode=35341` 与已安装 `base.apk` 校验值；不满足时用 `adb install -r` 重装并复核（规避曾出现过的 PM 记录在但 `/data/app` 缺失的失效安装）。对 MainActivity 可解析性只查一次，锁屏下解析失败仅告警不阻塞；触发前 `am force-stop` Manager。
 5. 运行 `LEAK_ONLY=1` 获取 KASLR slide，写入 `logs/root-mgr-last-boot.txt`，触发一次 `XYAO_ROOT_MGR=1 XYAO_MGR_DIR=... SLIDE=0x...`。
@@ -70,13 +70,13 @@ adb shell "/system/bin/su -c id"
 1. **step 6 权限补满**：清 securebits 后用 kRW 将当前 cred 的 `cap_permitted(+0x30)` 与 `cap_effective(+0x38)` 写为 `0x1ffffffffff`（避免 `SECBIT_NO_SETUID_FIXUP` 导致 `setuid(0)` 跳过 capability 重算，影响 `chown`/`mount`）。
 2. **step 8 管理器安装（cleanup 之前）**：
    - 核对 `$XYAO_MGR_DIR` 内 3 个文件大小并 `chown 0:0` / 收紧权限（目录 `0700`）。
-   - Preflight：确认 `modules_disabled==0`、`kernelsu` 未加载、`/system/bin/su` 与 `/mnt/xyaw00-su-overlay` 不存在、`sig_enforce==1`；`/data/adb/modules` 非空时默认仅打印提示并继续（设置 `XYAO_STRICT_MODULES=1` 才拒绝）。
+   - Preflight：确认 `modules_disabled==0`、`kernelsu` 未加载、`/system/bin/su` 与 `/mnt/xyao-su-overlay` 不存在、`sig_enforce==1`；`/data/adb/modules` 非空时默认仅打印提示并继续（设置 `XYAO_STRICT_MODULES=1` 才拒绝）。
    - 读取并校验 `selinux_state->policy`（需等于白名单 permissive 副本 `init_thread_union + 0x100 + slide`）与 `selinux_state->avc`（内核指针）。
    - 签名窗口加载 KO：8 字节读改写将 `sig_enforce` 最低字节置 0，同时 fork guardian 子进程监听管道（父进程异常退出时兜底恢复为 1）；fork + exec `libksud.so insmod`，轮询 `/proc/modules` 直到 `kernelsu` 进入 `Live`，立刻恢复 `sig_enforce=1` 并回读验证，通知 guardian 退出。
    - late-load：以 root 运行 `libksud.so late-load --allow-shell --package-name com.resukisu.resukisu`，轮询 `/data/adb/ksud debug info` 返回 0，并等待后台 `late-load` daemon 退出（上限 15s）以避免末尾 `am force-stop` 与后续 Manager 启动竞态。
    - 临时 `su` overlay（默认）/ 受控路径 `su`（`XYAO_NO_SU_OVERLAY=1`）：
-     - 默认模式：在 `/mnt/xyaw00-su-overlay/{upper,work,merged}` 复制 `/system/bin` 属主与权限、放入 `upper/su`（`0:0 0755`），并用 `setxattr` 把 `upper` 目录与 `upper/su` 均标为 `u:object_r:system_file:s0`（避免 `netd` 等 Enforcing 进程访问 `/system/bin` 撞到 `tmpfs` 标签，以及普通 App 执行 `su` 撞到 `appdomain_tmpfs`）；挂载 overlay 到 `merged`，用 `uid=2000` 子进程试跑 `merged/sh -c id` 验证普通 shell 可遍历性，再 `mount --bind merged /system/bin`。
-     - 无全局 overlay 模式（`-NoSuOverlay` / `XYAO_NO_SU_OVERLAY=1`）：完全跳过 `/mnt/xyaw00-su-overlay` 与 `/system/bin` bind 挂载，仅将 `su` shim 部署至 `/data/local/tmp/xyao-su`（`0:2000 0750`），供 `root` 与 `adb shell` 调用，普通 App 同时受 SELinux（`shell_data_file`）与 Unix DAC 隔离而不可见；如需在设备端脱离电脑按需临时开关全局 `/system/bin/su`，可运行 `python scripts/build-su-toggle-module.py` 生成标准 KernelSU 模块 `bin/xyao-su-toggle.zip` 并刷入管理器，在模块卡片点击「操作（Action）」一键挂载/懒卸载。
+     - 默认模式：在 `/mnt/xyao-su-overlay/{upper,work,merged}` 复制 `/system/bin` 属主与权限、放入 `upper/su`（`0:0 0755`），并用 `setxattr` 把 `upper` 目录与 `upper/su` 均标为 `u:object_r:system_file:s0`（避免 `netd` 等 Enforcing 进程访问 `/system/bin` 撞到 `tmpfs` 标签，以及普通 App 执行 `su` 撞到 `appdomain_tmpfs`）；挂载 overlay 到 `merged`，用 `uid=2000` 子进程试跑 `merged/sh -c id` 验证普通 shell 可遍历性，再 `mount --bind merged /system/bin`。
+     - 无全局 overlay 模式（`-NoSuOverlay` / `XYAO_NO_SU_OVERLAY=1`）：完全跳过 `/mnt/xyao-su-overlay` 与 `/system/bin` bind 挂载，仅将 `su` shim 部署至 `/data/local/tmp/xyao-su`（`0:2000 0750`），供 `root` 与 `adb shell` 调用，普通 App 同时受 SELinux（`shell_data_file`）与 Unix DAC 隔离而不可见；如需在设备端脱离电脑按需临时开关全局 `/system/bin/su`，可运行 `python scripts/build-su-toggle-module.py` 生成标准 KernelSU 模块 `bin/xyao-su-toggle.zip` 并刷入管理器，在模块卡片点击「操作（Action）」一键挂载/懒卸载。
 3. **收尾与常驻**：默认执行 `Prim2::cleanup_leak()`（无需 `XYAO_KEEP_LEAK=1`），`exec --verify` 完成权限自检后拉起 `@xyao-rootshell` daemon。
 
 ### 2.4 复核项与持久化边界
