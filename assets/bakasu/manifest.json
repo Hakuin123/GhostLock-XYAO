@@ -13,7 +13,7 @@
   "files": {
     "BakaSU.apk": "5c6bcda2f965bdefbdbb80ed4e9ebe0999c8619985beef4aee1c37bc4932a8da",
     "libksud.so": "88ffcabbc2528570300c3eda258910d29c55e2e1f940760be119105c602695a9",
-    "bakasu-custom.ko": "5ffe855076365694004d6fad67acedd27a8634cc85d3d946d2c4fb48fd639153",
+    "bakasu-custom.ko": "64f1ffd0b98ec9c36f30352e6d8745de81f0ef2651c68d1975da7d8b4b8444e3",
     "su": "f9aaa9fff449afd72a82e427715cd06609b28e2c3ce2d36cc18bf03b8940ff56"
   }
 }

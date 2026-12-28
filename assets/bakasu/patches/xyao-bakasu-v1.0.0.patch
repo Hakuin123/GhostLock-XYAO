@@ -1,0 +1,809 @@
+diff --git a/kernel/Kbuild b/kernel/Kbuild
+index c21c745e..241d7cdf 100644
+--- a/kernel/Kbuild
++++ b/kernel/Kbuild
+@@ -22,6 +22,7 @@ kernelsu-objs += manager/manager.o
+ endif
+ 
+ kernelsu-objs += compat/kernel_compat.o
++kernelsu-objs += compat/ksu_shims.o
+ kernelsu-objs += infra/su_mount_ns.o
+ kernelsu-objs += infra/seccomp_cache.o
+ kernelsu-objs += infra/file_wrapper.o
+@@ -46,6 +47,8 @@ ifdef CONFIG_ARM64
+ kernelsu-objs += compat/apatch_conflict.o
+ endif
+ 
++# 外部模块构建时启用不了 preinit runner，本流程也只做 late-load，因此禁用预初始化代码路径。
++ccflags-y += -DKSU_NO_PREINIT
+ ccflags-y += -Wno-strict-prototypes -Wno-missing-prototypes
+ ccflags-y += -Wno-declaration-after-statement -Wno-unused-function -Wno-unused-variable -Wno-missing-braces
+ 
+diff --git a/kernel/compat/ksu_shims.c b/kernel/compat/ksu_shims.c
+new file mode 100644
+index 00000000..6b67ba7c
+--- /dev/null
++++ b/kernel/compat/ksu_shims.c
+@@ -0,0 +1,19 @@
++#include <linux/cred.h>
++#include <linux/errno.h>
++#include <linux/jump_label.h>
++
++#include "infra/symbol_resolver.h"
++
++/* 华为 5.10.43 内核不导出 commit_creds；首次调用时通过 KSU 的 kallsyms 解析器
++ * 定位真实符号，避免模块新增一个无法解析的导入。 */
++int commit_creds(struct cred *new)
++{
++    static int (*real_commit_creds)(struct cred *);
++
++    if (!real_commit_creds)
++        real_commit_creds = (int (*)(struct cred *))ksu_resolve_symbol_for_functable_hook("commit_creds");
++    return real_commit_creds ? real_commit_creds(new) : -ENOENT;
++}
++
++/* CONFIG_JUMP_LABEL=n 时 static_key_initialized 是未导出全局量；模块只需要它已初始化的状态。 */
++bool static_key_initialized = true;
+diff --git a/kernel/core/init.c b/kernel/core/init.c
+index 38288fea..29fd37ef 100644
+--- a/kernel/core/init.c
++++ b/kernel/core/init.c
+@@ -34,6 +34,7 @@
+ #include "feature/adb_root.h"
+ #include "feature/module_blacklist.h"
+ #include "feature/sucompat.h"
++#include "feature/kernel_umount.h"
+ #include "feature/selinux_hide/selinux_hide.h"
+ #include "infra/symbol_resolver.h"
+ #include "preinit/preinit.h"
+@@ -190,6 +191,9 @@ int __init kernelsu_init(void)
+     // clang-format on
+ 
+ #ifdef MODULE
++    ret = ksu_borrowed_policy_preflight();
++    if (ret)
++        return ret;
+     ksu_late_loaded = (current->pid != 1);
+ #else
+     ksu_late_loaded = false;
+@@ -253,8 +257,14 @@ int __init kernelsu_init(void)
+     ksu_supercalls_init();
+     ksu_app_profile_init();
+ 
+-    ksu_setuid_hook_init();
+-    ksu_sucompat_init();
++    /* 借用策略模式下不启用依赖 dispatcher/syscall 表的 setuid 与 sucompat hook，
++     * 但单独注册 kernel_umount feature，配合 sys_enter 的 TWA_RESUME task_work 实现卸载。 */
++    if (!ksu_borrowed_policy_mode()) {
++        ksu_setuid_hook_init();
++        ksu_sucompat_init();
++    } else {
++        ksu_kernel_umount_init();
++    }
+     if (ksu_late_loaded) {
+         // This way are only happen when tracepoint+lkm
+         // so we use ifdef MODULE there to avoid manual hook compile failed
+@@ -268,7 +278,8 @@ int __init kernelsu_init(void)
+         // Grant current process (ksud late-load) root
+         // with KSU SELinux domain before enforcing SELinux, so it
+         // can continue to access /data/app etc. after enforcement.
+-        escape_to_root_for_init();
++        if (!ksu_borrowed_policy_mode())
++            escape_to_root_for_init();
+ 
+         ksu_allowlist_init();
+         ksu_load_allow_list_sync(NULL);
+@@ -339,6 +350,9 @@ void __exit kernelsu_exit(void)
+     ksu_selinux_hide_exit();
+     ksu_original_symbols_exit();
+     ksu_adb_root_exit();
++    if (ksu_borrowed_policy_mode()) {
++        ksu_kernel_umount_exit();
++    }
+     ksu_sulog_exit();
+     ksu_feature_exit();
+     ksu_module_blacklist_exit();
+diff --git a/kernel/feature/dynamic_manager.c b/kernel/feature/dynamic_manager.c
+index 5db79442..3d77be3e 100644
+--- a/kernel/feature/dynamic_manager.c
++++ b/kernel/feature/dynamic_manager.c
+@@ -25,6 +25,7 @@
+ #include "klog.h" // IWYU pragma: keep
+ #include "manager/manager_identity.h"
+ #include "ksu.h"
++#include "selinux/selinux.h"
+ 
+ // Dynamic sign configuration
+ static struct dynamic_manager_config dynamic_manager = {
+@@ -55,6 +56,13 @@ int ksu_handle_dynamic_manager(struct ksu_dynamic_manager_cmd *cmd)
+         return -EINVAL;
+     }
+ 
++    /* 借用策略下动态管理器更新后的 track_throne 会以调用者身份做 root 文件访问，
++     * 可能触发 XYAO HKIP 检查；直接拒绝写操作，读取保持可用。 */
++    if (ksu_borrowed_policy_mode() && cmd->operation != DYNAMIC_MANAGER_OP_GET) {
++        pr_warn("borrowed policy: dynamic manager update is disabled\n");
++        return -EOPNOTSUPP;
++    }
++
+     switch (cmd->operation) {
+     case DYNAMIC_MANAGER_OP_SET_SYNCHRONOUS:
+     case DYNAMIC_MANAGER_OP_SET:
+diff --git a/kernel/feature/kernel_umount.c b/kernel/feature/kernel_umount.c
+index d0ddc7c9..45d3722c 100644
+--- a/kernel/feature/kernel_umount.c
++++ b/kernel/feature/kernel_umount.c
+@@ -127,6 +127,53 @@ int ksu_handle_umount(uid_t old_uid, uid_t new_uid)
+     // umount the target mnt
+     pr_info("handle umount for uid: %d, pid: %d\n", new_uid, current->pid);
+ 
++    if (ksu_borrowed_policy_mode()) {
++        struct cred *restore_cred;
++        struct cred *root_cred;
++
++        /* commit_creds 要求 current->cred == current->real_cred；异常态直接跳过避免 BUG_ON。 */
++        if (current->cred != current->real_cred) {
++            pr_warn_ratelimited("kernel_umount: cred != real_cred for pid=%d, skip\n", current->pid);
++            goto skip_umount_task;
++        }
++
++        /* 借用模式下必须经 commit_creds 同步刷新华为 HKIP 位图，避免 override_creds 触发 critdata panic。 */
++        restore_cred = prepare_creds();
++        if (!restore_cred)
++            goto skip_umount_task;
++
++        root_cred = prepare_creds();
++        if (!root_cred) {
++            abort_creds(restore_cred);
++            goto skip_umount_task;
++        }
++
++        root_cred->uid = GLOBAL_ROOT_UID;
++        root_cred->euid = GLOBAL_ROOT_UID;
++        root_cred->suid = GLOBAL_ROOT_UID;
++        root_cred->fsuid = GLOBAL_ROOT_UID;
++        root_cred->gid = GLOBAL_ROOT_GID;
++        root_cred->egid = GLOBAL_ROOT_GID;
++        root_cred->sgid = GLOBAL_ROOT_GID;
++        root_cred->fsgid = GLOBAL_ROOT_GID;
++        root_cred->cap_effective = CAP_FULL_SET;
++        root_cred->cap_permitted = CAP_FULL_SET;
++        root_cred->cap_bset = CAP_FULL_SET;
++        setup_selinux(ksu_active_context(), root_cred);
++
++        commit_creds(root_cred);
++
++        down_read(&mount_list_lock);
++        list_for_each_entry (entry, &mount_list, list) {
++            pr_info("%s: unmounting: %s flags 0x%x\n", __func__, entry->umountable, entry->flags);
++            try_umount(entry->umountable, entry->flags);
++        }
++        up_read(&mount_list_lock);
++
++        commit_creds(restore_cred);
++        goto skip_umount_task;
++    }
++
+     saved = override_creds(ksu_cred);
+ 
+     down_read(&mount_list_lock);
+diff --git a/kernel/feature/selinux_hide/selinux_hide.c b/kernel/feature/selinux_hide/selinux_hide.c
+index aa901971..49b5def9 100644
+--- a/kernel/feature/selinux_hide/selinux_hide.c
++++ b/kernel/feature/selinux_hide/selinux_hide.c
+@@ -74,6 +74,10 @@ enum sel_inos {
+ 
+ static int ksu_selinux_hide_enable()
+ {
++    /* 借用策略模式没有备用 policydb，禁止 selinux_hide 接管策略读取。 */
++    if (ksu_borrowed_policy_mode())
++        return -EOPNOTSUPP;
++
+     pr_info("selinux_hide: init selinux hide\n");
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0) || defined(KSU_COMPAT_HAS_SELINUX_POLICY_STRUCT)
+     if (!backup_sepolicy) {
+diff --git a/kernel/hook/arm64/syscall_hook.c b/kernel/hook/arm64/syscall_hook.c
+index 7a4ae2d5..517ef239 100644
+--- a/kernel/hook/arm64/syscall_hook.c
++++ b/kernel/hook/arm64/syscall_hook.c
+@@ -8,6 +8,7 @@
+ #include <linux/compat.h>
+ #include <asm/cacheflush.h>
+ #include "infra/symbol_resolver.h"
++#include "selinux/selinux.h"
+ #include "../patch_memory.h"
+ #include "arch.h"
+ #include "klog.h" // IWYU pragma: keep
+@@ -422,6 +423,12 @@ void __init ksu_syscall_hook_init(void)
+ 
+     memset(syscall_hooks, 0, sizeof(syscall_hooks));
+ 
++    /* 借用策略路径使用 reboot sys_enter 副作用；其只读 syscall 表不能再安装 NI 槽 dispatcher。 */
++    if (ksu_borrowed_policy_mode()) {
++        pr_info("borrowed policy: leaving syscall tables untouched\n");
++        return;
++    }
++
+     ksu_syscall_table = (syscall_fn_t *)ksu_resolve_symbol_for_functable_hook("sys_call_table");
+     pr_info("sys_call_table=0x%lx", (unsigned long)ksu_syscall_table);
+ 
+diff --git a/kernel/hook/syscall_hook_manager.c b/kernel/hook/syscall_hook_manager.c
+index 6baa6ccc..d0008e23 100644
+--- a/kernel/hook/syscall_hook_manager.c
++++ b/kernel/hook/syscall_hook_manager.c
+@@ -1,9 +1,12 @@
+ #include "linux/printk.h"
++#include <linux/spinlock.h>
++#include <linux/seccomp.h>
+ #include <linux/kprobes.h>
+ #include <linux/tracepoint.h>
+ #include <asm/syscall.h>
+ #include <linux/ptrace.h>
+ #include <linux/slab.h>
++#include <linux/task_work.h>
+ #include <trace/events/syscalls.h>
+ 
+ #include <linux/version.h>
+@@ -20,18 +23,115 @@
+ #include "klog.h" // IWYU pragma: keep
+ #include "hook/syscall_hook_manager.h"
+ #include "hook/tp_marker.h"
++#include "feature/kernel_umount.h"
+ #include "feature/sucompat.h"
+ #include "hook/setuid_hook.h"
+ #include "hook/syscall_hook.h"
+ #include "hook/syscall_event_bridge.h"
++#include "infra/seccomp_cache.h"
++#include "manager/manager_identity.h"
++#include "policy/allowlist.h"
++#include "selinux/selinux.h"
++#include "supercall/internal.h"
++#include "uapi/supercall.h"
+ #if defined(__riscv)
+ #include "hook/riscv64/syscall_regs.h"
+ #endif
+ 
+ #if defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS) && defined(CONFIG_TRACEPOINTS)
++#if defined(__aarch64__)
++struct ksu_umount_tw {
++    struct callback_head cb;
++    uid_t old_uid;
++    uid_t new_uid;
++};
++
++static void ksu_umount_tw_func(struct callback_head *cb)
++{
++    struct ksu_umount_tw *tw = container_of(cb, struct ksu_umount_tw, cb);
++    uid_t old_uid = tw->old_uid;
++    uid_t new_uid = tw->new_uid;
++
++    kfree(tw);
++
++    /* 仅在 setresuid 实际成功后执行，避免失败路径误卸 zygote 自身挂载。 */
++    if (ksu_get_uid_t(current_uid()) != new_uid)
++        return;
++
++    ksu_handle_umount(old_uid, new_uid);
++}
++#endif
++
+ // sys_enter handler: redirect hooked syscalls to the dispatcher
+ static void ksu_sys_enter_handler(void *data, struct pt_regs *regs, long id)
+ {
++#if defined(__aarch64__)
++    if (unlikely(ksu_borrowed_policy_mode())) {
++#ifdef CONFIG_COMPAT
++        if (ksu_is_compat_task())
++            return;
++#endif
++        /* 借用策略只保留两条 sys_enter 副作用：
++         * 1. zygote 切到已授权 app UID 时给 reboot magic 打开 seccomp 缓存，并仅在 Manager 上安装 FD；
++         * 2. 已授权调用方的 reboot magic 在 sys_enter 阶段直接完成 FD 安装。
++         * 其余 syscall 原样放行，不改 syscall 表。 */
++        if (id == __NR_setresuid) {
++            uid_t ruid = (uid_t)PT_REGS_SYSCALL_PARM1(regs);
++            uid_t euid = (uid_t)PT_REGS_PARM2(regs);
++            uid_t suid = (uid_t)PT_REGS_PARM3(regs);
++
++            if (ruid == euid && euid == suid &&
++                ksu_get_uid_t(current_uid()) == 0 &&
++                is_zygote(current_cred()) &&
++                (is_appuid(ruid) || ruid == WEBVIEW_ZYGOTE_UID || is_isolated_process(ruid))) {
++                bool allowed = is_appuid(ruid) && ksu_is_allow_uid_for_current(ruid);
++                bool manager = is_appuid(ruid) && ksu_is_manager_uid(ruid);
++                bool reboot_cache = false;
++
++                if (allowed &&
++                    current->seccomp.mode == SECCOMP_MODE_FILTER &&
++                    current->seccomp.filter && current->sighand) {
++                    spin_lock_irq(&current->sighand->siglock);
++                    ksu_seccomp_allow_cache(current->seccomp.filter,
++                                            ksu_get_syscall_no(reboot));
++                    spin_unlock_irq(&current->sighand->siglock);
++                    reboot_cache = true;
++                    pr_info_ratelimited("borrowed allowed app reboot: pid=%d uid=%u\n",
++                                        current->pid, (unsigned int)ruid);
++                }
++
++                if (manager) {
++                    int fd = ksu_install_fd();
++                    /* 同步记录最近启动的 Manager appid，供 UAPI 7 快照与多 Manager 场景读取。 */
++                    ksu_mark_manager(ruid);
++                    pr_info_ratelimited("borrowed manager fd: pid=%d uid=%u fd=%d reboot_cache=%d\n",
++                                        current->pid, (unsigned int)ruid, fd, reboot_cache);
++                } else if (!allowed && (ksu_uid_should_umount(ruid) || is_isolated_process(ruid))) {
++                    /* sys_enter 处于原子上下文禁止睡眠，投递 TWA_RESUME task_work 延迟到返回用户态前卸载。 */
++                    struct ksu_umount_tw *tw = kzalloc(sizeof(*tw), GFP_ATOMIC);
++                    if (tw) {
++                        tw->old_uid = 0;
++                        tw->new_uid = ruid;
++                        init_task_work(&tw->cb, ksu_umount_tw_func);
++                        if (task_work_add(current, &tw->cb, TWA_RESUME) != 0)
++                            kfree(tw);
++                    }
++                }
++            }
++        }
++        if (id == __NR_reboot &&
++            (u32)PT_REGS_SYSCALL_PARM1(regs) == KSU_INSTALL_MAGIC1 &&
++            (u32)PT_REGS_PARM2(regs) == KSU_INSTALL_MAGIC2) {
++            void __user *arg = ksu_task_user_ptr(PT_REGS_SYSCALL_PARM4(regs));
++
++            ksu_handle_sys_reboot((int)PT_REGS_SYSCALL_PARM1(regs),
++                                  (int)PT_REGS_PARM2(regs),
++                                  (unsigned int)PT_REGS_PARM3(regs), &arg);
++            PT_REGS_NATIVE_SYSCALL_PARM4(regs) = (unsigned long)arg;
++        }
++        return;
++    }
++#endif
+     if (!ksu_task_marked(current))
+         return;
+ 
+@@ -232,6 +332,19 @@ static void __init ksu_register_sys_enter(void)
+ {
+     int ret;
+ 
++    if (ksu_borrowed_policy_mode()) {
++        /* 借用模式不维护 TIF_KSU_* 标记；register_trace_* 的 syscall_regfunc
++         * 会临时给所有线程打开 TIF_SYSCALL_TRACEPOINT，handler 内再按 UID 过滤。 */
++        ret = register_trace_prio_sys_enter(ksu_sys_enter_handler, NULL, INT_MIN);
++        if (ret) {
++            pr_err("hook_manager: failed to register borrowed sys_enter tracepoint: %d\n", ret);
++            return;
++        }
++        sys_enter_registered = true;
++        pr_info("hook_manager: borrowed policy sys_enter tracepoint registered\n");
++        return;
++    }
++
+     init_tp_probes();
+     ksu_mark_running_process();
+     ret = register_trace_prio_sys_enter(ksu_sys_enter_handler, NULL, INT_MIN);
+@@ -252,7 +365,8 @@ void __init ksu_syscall_hook_manager_init(void)
+ {
+     pr_info("hook_manager: ksu_hook_manager_init called\n");
+ 
+-    // Register syscall hooks via dispatcher
++    // 借用策略模式仅保留 sys_enter tracepoint，不注册 dispatcher hook。
++    if (!ksu_borrowed_policy_mode()) {
+     ksu_register_syscall_hook(__NR_setresuid, ksu_hook_setresuid);
+     ksu_register_syscall_hook(__NR_execve, ksu_hook_execve);
+     ksu_register_syscall_hook(__NR_execveat, ksu_hook_execveat);
+@@ -266,13 +380,16 @@ void __init ksu_syscall_hook_manager_init(void)
+     ksu_register_compat_syscall_hook(ksu_get_compat_syscall_no(fstatat64), ksu_hook_newfstatat);
+     ksu_register_compat_syscall_hook(ksu_get_compat_syscall_no(faccessat), ksu_hook_faccessat);
+ #endif
++    }
+ 
+ #if defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS) && defined(CONFIG_TRACEPOINTS)
+     ksu_register_sys_enter();
+ #endif
+ 
+-    ksu_setuid_hook_init();
+-    ksu_sucompat_init();
++    if (!ksu_borrowed_policy_mode()) {
++        ksu_setuid_hook_init();
++        ksu_sucompat_init();
++    }
+ }
+ 
+ void __exit ksu_syscall_hook_manager_exit(void)
+@@ -280,14 +397,19 @@ void __exit ksu_syscall_hook_manager_exit(void)
+     pr_info("hook_manager: ksu_hook_manager_exit called\n");
+ #if defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS) && defined(CONFIG_TRACEPOINTS)
+     if (sys_enter_registered) {
+-        remove_tp_probes();
++        if (!ksu_borrowed_policy_mode())
++            remove_tp_probes();
+         unregister_trace_sys_enter(ksu_sys_enter_handler, NULL);
+         tracepoint_synchronize_unregister();
+-        ksu_unmark_all_process();
++        if (!ksu_borrowed_policy_mode())
++            ksu_unmark_all_process();
+         pr_info("hook_manager: sys_enter tracepoint unregistered\n");
+     }
+ #endif
+ 
++    if (ksu_borrowed_policy_mode())
++        return;
++
+     ksu_unregister_syscall_hook(__NR_setresuid);
+     ksu_unregister_syscall_hook(__NR_execve);
+     ksu_unregister_syscall_hook(__NR_execveat);
+diff --git a/kernel/hook/tp_marker.c b/kernel/hook/tp_marker.c
+index 96eb6bc5..2f8be2cb 100644
+--- a/kernel/hook/tp_marker.c
++++ b/kernel/hook/tp_marker.c
+@@ -40,6 +40,10 @@ void ksu_set_only_listener_locked(bool only_listener)
+ {
+     struct task_struct *p, *t;
+ 
++    /* 借用策略模式依赖 syscall_regfunc 全局打开 tracepoint，不改写各线程的标记位。 */
++    if (ksu_borrowed_policy_mode())
++        return;
++
+     if (ksu_only_listener == only_listener)
+         return;
+ 
+@@ -54,6 +58,9 @@ void ksu_set_only_listener_locked(bool only_listener)
+ 
+ void ksu_mark_task(struct task_struct *t, bool mark)
+ {
++    if (ksu_borrowed_policy_mode())
++        return;
++
+     if (mark)
+         set_tsk_thread_flag(t, TIF_KSU_SYSCALL_TRACEPOINT_REDIRECT);
+     else
+@@ -87,11 +94,15 @@ static void handle_process_mark(bool mark)
+ 
+ void ksu_mark_all_process(void)
+ {
++    if (ksu_borrowed_policy_mode())
++        return;
+     handle_process_mark(true);
+ }
+ 
+ void ksu_unmark_all_process(void)
+ {
++    if (ksu_borrowed_policy_mode())
++        return;
+     handle_process_mark(false);
+ }
+ 
+@@ -100,6 +111,9 @@ void ksu_mark_running_process(void)
+     struct task_struct *p, *t;
+     unsigned long flags;
+ 
++    if (ksu_borrowed_policy_mode())
++        return;
++
+     ksu_tp_marker_lock(&flags);
+     read_lock(&tasklist_lock);
+     for_each_process_thread (p, t) {
+diff --git a/kernel/manager/pkg_observer.c b/kernel/manager/pkg_observer.c
+index c8ec7c26..8589555c 100644
+--- a/kernel/manager/pkg_observer.c
++++ b/kernel/manager/pkg_observer.c
+@@ -10,6 +10,7 @@
+ #include <linux/version.h>
+ #include "klog.h" // IWYU pragma: keep
+ #include "manager/throne_tracker.h"
++#include "selinux/selinux.h"
+ 
+ #define MASK_SYSTEM (FS_CREATE | FS_MOVE | FS_EVENT_ON_CHILD)
+ 
+@@ -63,6 +64,10 @@ static int ksu_handle_inode_event(struct fsnotify_mark *mark, u32 mask, struct i
+         return 0;
+     if (file_name->len == 13 && !memcmp(file_name->name, "packages.list", 13)) {
+         pr_info("packages.list detected: %d\n", mask);
++        /* 借用策略下 PackageManager 线程的 task_work 不能 override_creds(ksu_cred)，
++         * 否则会触发 XYAO HKIP 的 GID-root 检查 panic；保留检测日志并跳过延迟扫描。 */
++        if (ksu_borrowed_policy_mode())
++            return 0;
+         ksu_defer_track_throne();
+     }
+     return 0;
+diff --git a/kernel/policy/app_profile.c b/kernel/policy/app_profile.c
+index 04e80ef9..9a9752ac 100644
+--- a/kernel/policy/app_profile.c
++++ b/kernel/policy/app_profile.c
+@@ -242,7 +242,13 @@ int escape_with_root_profile(void)
+     }
+ 
+     setup_groups(profile, cred);
+-    setup_selinux(profile->selinux_domain, cred);
++    /* 借用策略下 stock policydb 不含 u:r:ksu:s0，将默认根域映射到活动上下文（u:r:shell:s0）。 */
++    {
++        const char *domain = profile->selinux_domain;
++        if (ksu_borrowed_policy_mode() && strcmp(domain, KERNEL_SU_CONTEXT) == 0)
++            domain = ksu_active_context();
++        setup_selinux(domain, cred);
++    }
+ 
+     commit_creds(cred);
+ 
+@@ -279,7 +285,7 @@ void escape_to_root_for_init(void)
+         return;
+     }
+ 
+-    setup_selinux(KERNEL_SU_CONTEXT, cred);
++    setup_selinux(ksu_active_context(), cred);
+     commit_creds(cred);
+ }
+ 
+diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
+index 53da0acb..cd804ee9 100644
+--- a/kernel/selinux/rules.c
++++ b/kernel/selinux/rules.c
+@@ -6,6 +6,10 @@
+ #include <linux/string.h>
+ #include <linux/rwlock.h>
+ #include <linux/mount.h>
++#include <linux/moduleparam.h>
++#include <linux/cred.h>
++#include <linux/capability.h>
++#include <linux/uidgid.h>
+ 
+ #include "uapi/selinux.h"
+ #include "klog.h" // IWYU pragma: keep
+@@ -25,6 +29,58 @@ struct policydb *backup_policydb;
+ struct sidtab *backup_sidtab;
+ #endif
+ 
++#ifdef MODULE
++/* XYAO/ALN late-load 直接沿用 exploit 已固定的 permissive policy，不再复制 policydb。 */
++static bool borrowed_policy_mode;
++static unsigned long borrowed_policy_addr;
++static unsigned long borrowed_avc_addr;
++module_param_named(borrowed_policy, borrowed_policy_mode, bool, 0);
++module_param_named(borrowed_policy_addr, borrowed_policy_addr, ulong, 0);
++module_param_named(borrowed_avc_addr, borrowed_avc_addr, ulong, 0);
++MODULE_PARM_DESC(borrowed_policy, "Use the pinned permissive policy without policydb duplication");
++MODULE_PARM_DESC(borrowed_policy_addr, "Expected borrowed policy pointer");
++MODULE_PARM_DESC(borrowed_avc_addr, "Expected borrowed AVC pointer");
++
++bool ksu_borrowed_policy_mode(void)
++{
++    return borrowed_policy_mode;
++}
++
++int ksu_borrowed_policy_preflight(void)
++{
++    struct selinux_policy *policy;
++    struct selinux_avc *avc;
++    const struct cred *cred;
++
++    if (!borrowed_policy_mode)
++        return 0;
++    if (!borrowed_policy_addr || !borrowed_avc_addr)
++        return -EINVAL;
++
++    /* 借用模式要求 loader 已凭 exploit 拿到完整 root 权限，且 SELinux 指针与预期一致。 */
++    cred = current_cred();
++    if (!uid_eq(cred->uid, GLOBAL_ROOT_UID) ||
++        !uid_eq(cred->euid, GLOBAL_ROOT_UID) ||
++        !cap_issubset(CAP_FULL_SET, cred->cap_effective) ||
++        !cap_issubset(CAP_FULL_SET, cred->cap_permitted)) {
++        pr_err("borrowed policy mode requires an already-root caller with full capabilities\n");
++        return -EPERM;
++    }
++
++    rcu_read_lock();
++    policy = rcu_dereference(selinux_state.policy);
++    avc = READ_ONCE(selinux_state.avc);
++    rcu_read_unlock();
++    if ((unsigned long)policy != borrowed_policy_addr ||
++        (unsigned long)avc != borrowed_avc_addr) {
++        pr_err("borrowed SELinux pointers do not match expected carrier addresses\n");
++        return -EINVAL;
++    }
++
++    return 0;
++}
++#endif
++
+ #define ALL NULL
+ 
+ #if ((!defined(KSU_COMPAT_USE_SELINUX_STATE)) || LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0))
+@@ -156,6 +212,11 @@ void apply_kernelsu_rules()
+     struct ksu_original_symbols *symbols;
+     struct policydb *db;
+ 
++    if (ksu_borrowed_policy_mode()) {
++        pr_info("pinned permissive policy mode: skipping policydb duplication\n");
++        return;
++    }
++
+     if (!getenforce()) {
+         pr_info("SELinux permissive or disabled, apply rules!\n");
+     }
+@@ -673,6 +734,9 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
+     u32 cmd_index = 0;
+     u32 seqno;
+ 
++    if (ksu_borrowed_policy_mode())
++        return -EOPNOTSUPP;
++
+     if (!user_data || !data_len)
+         return -EINVAL;
+ 
+diff --git a/kernel/selinux/selinux.c b/kernel/selinux/selinux.c
+index 31f124f5..8e6c6a4f 100644
+--- a/kernel/selinux/selinux.c
++++ b/kernel/selinux/selinux.c
+@@ -2,7 +2,9 @@
+ #include "linux/sched.h"
+ #include "linux/security.h"
+ #include "linux/version.h"
++#include <linux/uidgid.h>
+ #include "selinux_defs.h"
++#include "selinux.h"
+ #include "klog.h" // IWYU pragma: keep
+ #include "ksu.h"
+ #include "compat/kernel_compat.h"
+@@ -25,6 +27,17 @@ static u32 cached_init_sid __read_mostly = 0;
+ static u32 cached_adbd_sid __read_mostly = 0;
+ u32 ksu_file_sid __read_mostly = 0;
+ 
++/* 借用策略路径不改写 policydb，只能沿用 stock 中仍存在的 shell 域与文件上下文。 */
++const char *ksu_active_context(void)
++{
++    return ksu_borrowed_policy_mode() ? "u:r:shell:s0" : KERNEL_SU_CONTEXT;
++}
++
++const char *ksu_active_file_context(void)
++{
++    return ksu_borrowed_policy_mode() ? "u:object_r:shell_data_file:s0" : KSU_FILE_CONTEXT;
++}
++
+ #ifdef CONFIG_KSU_SUSFS
+ // only susfs need that
+ static u32 cached_zygote_next_sid __read_mostly = 0;
+@@ -70,7 +83,7 @@ void setup_selinux(const char *domain, struct cred *cred)
+ 
+ void setup_ksu_cred_selinux(void)
+ {
+-    if (ksu_cred && transive_to_domain(KERNEL_SU_CONTEXT, ksu_cred, false)) {
++    if (ksu_cred && transive_to_domain(ksu_active_context(), ksu_cred, false)) {
+         pr_err("setup ksu cred selinux domain failed.\n");
+     }
+ }
+@@ -122,8 +135,10 @@ u32 susfs_ksu_sid = 0;
+ void cache_sid(void)
+ {
+     int err;
++    const char *su_context = ksu_active_context();
++    const char *file_context = ksu_active_file_context();
+ 
+-    err = security_secctx_to_secid(KERNEL_SU_CONTEXT, strlen(KERNEL_SU_CONTEXT), &cached_su_sid);
++    err = security_secctx_to_secid(su_context, strlen(su_context), &cached_su_sid);
+     if (err) {
+         pr_warn("Failed to cache kernel su domain SID: %d\n", err);
+         cached_su_sid = 0;
+@@ -165,7 +180,7 @@ void cache_sid(void)
+         pr_info("Cached adbd SID: %u\n", cached_adbd_sid);
+     }
+ 
+-    err = security_secctx_to_secid(KSU_FILE_CONTEXT, strlen(KSU_FILE_CONTEXT), &ksu_file_sid);
++    err = security_secctx_to_secid(file_context, strlen(file_context), &ksu_file_sid);
+     if (err) {
+         pr_warn("Failed to cache ksu_file SID: %d\n", err);
+         ksu_file_sid = 0;
+@@ -236,7 +251,11 @@ static inline bool is_sid_match(const struct cred *cred, u32 cached_sid, const c
+ 
+ bool is_task_ksu_domain(const struct cred *cred)
+ {
+-    return is_sid_match(cred, cached_su_sid, KERNEL_SU_CONTEXT);
++    /* shell 域在借用模式下人人可用，必须同时确认 euid=root，避免把普通 shell 当作 KSU 域。 */
++    if (ksu_borrowed_policy_mode() &&
++        (!cred || !uid_eq(cred->euid, GLOBAL_ROOT_UID)))
++        return false;
++    return is_sid_match(cred, cached_su_sid, ksu_active_context());
+ }
+ 
+ bool is_ksu_domain(void)
+@@ -315,7 +334,7 @@ void escape_to_root_for_adb_root(void)
+         return;
+     }
+ 
+-    if (transive_to_domain(KERNEL_SU_CONTEXT, cred, true)) {
++    if (transive_to_domain(ksu_active_context(), cred, true)) {
+         pr_err("transive domain failed.\n");
+         abort_creds(cred);
+         return;
+diff --git a/kernel/selinux/selinux.h b/kernel/selinux/selinux.h
+index 8f74a724..52e7c9b4 100644
+--- a/kernel/selinux/selinux.h
++++ b/kernel/selinux/selinux.h
+@@ -48,6 +48,17 @@ bool is_init(const struct cred *cred);
+ bool is_adbd(const struct cred *cred);
+ 
+ void apply_kernelsu_rules(void);
++#ifdef MODULE
++bool ksu_borrowed_policy_mode(void);
++int ksu_borrowed_policy_preflight(void);
++#else
++static inline bool ksu_borrowed_policy_mode(void)
++{
++    return false;
++}
++#endif
++const char *ksu_active_context(void);
++const char *ksu_active_file_context(void);
+ 
+ int handle_sepolicy(void __user *user_data, u64 data_len);
+ 
+diff --git a/kernel/selinux/sepolicy.c b/kernel/selinux/sepolicy.c
+index e9ef4a78..965e5007 100644
+--- a/kernel/selinux/sepolicy.c
++++ b/kernel/selinux/sepolicy.c
+@@ -766,7 +766,8 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
+     }
+ 
+     db->type_attr_map_array = new_type_attr_map_array;
+-    ebitmap_init(&db->type_attr_map_array[value - 1]);
++    /* 华为 5.10.43 的 ebitmap_init 增加 protectable 参数；新增类型不是只读映射。 */
++    ebitmap_init(&db->type_attr_map_array[value - 1], false);
+     ebitmap_set_bit(&db->type_attr_map_array[value - 1], value - 1, 1);
+ 
+     db->type_val_to_struct = new_type_val_to_struct;
+diff --git a/kernel/supercall/internal.h b/kernel/supercall/internal.h
+index a9c06ba5..c05cc254 100644
+--- a/kernel/supercall/internal.h
++++ b/kernel/supercall/internal.h
+@@ -17,5 +17,7 @@ bool allowed_for_su(void);
+ long ksu_supercall_handle_ioctl(const struct file *filp, unsigned int cmd, void __user *argp);
+ void ksu_supercall_dump_commands(void);
+ void ksu_supercall_cleanup_state(void);
++int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
++                          void __user **arg);
+ 
+ #endif // __KSU_H_SUPERCALL_INTERNAL
+diff --git a/kernel/supercall/supercall.c b/kernel/supercall/supercall.c
+index bdd763f9..2d8c2fb1 100644
+--- a/kernel/supercall/supercall.c
++++ b/kernel/supercall/supercall.c
+@@ -17,6 +17,7 @@
+ #include "compat/kernel_compat.h"
+ #include "uapi/supercall.h"
+ #include "supercall/internal.h"
++#include "selinux/selinux.h"
+ #include "arch.h"
+ #include "klog.h" // IWYU pragma: keep
+ 
+@@ -167,6 +168,11 @@ void __init ksu_supercalls_init(void)
+ 
+     ksu_supercall_dump_commands();
+ 
++    if (ksu_borrowed_policy_mode()) {
++        pr_info("borrowed policy: reboot-magic fd via sys_enter tracepoint\n");
++        return;
++    }
++
+ #ifdef CONFIG_KSU_TRACEPOINT_HOOK
+     rc = register_kprobe(&reboot_kp);
+     if (rc) {
+@@ -179,8 +185,10 @@ void __init ksu_supercalls_init(void)
+ 
+ void __exit ksu_supercalls_exit(void)
+ {
++    if (!ksu_borrowed_policy_mode()) {
+ #ifdef CONFIG_KSU_TRACEPOINT_HOOK
+-    unregister_kprobe(&reboot_kp);
++        unregister_kprobe(&reboot_kp);
+ #endif
++    }
+     ksu_supercall_cleanup_state();
+ }
+diff --git a/kernel/tools/code_generation/code_generation.mk b/kernel/tools/code_generation/code_generation.mk
+index d9449b9d..48edb40c 100644
+--- a/kernel/tools/code_generation/code_generation.mk
++++ b/kernel/tools/code_generation/code_generation.mk
+@@ -1,3 +1,4 @@
+ # Register code generators used by the KernelSU build.
+ include $(KSU_SRC)/tools/code_generation/syscall_no/syscall_no.mk
+-include $(KSU_SRC)/tools/code_generation/preinit_runner/preinit_runner.mk
++# 华为外部模块构建会递归调用 headers_install，不能生成 preinit runner；Kbuild 已定义 KSU_NO_PREINIT。
++# include $(KSU_SRC)/tools/code_generation/preinit_runner/preinit_runner.mk

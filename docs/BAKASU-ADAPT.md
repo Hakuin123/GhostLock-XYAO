@@ -18,7 +18,7 @@
 
 当前主流程使用 `assets/bakasu/` 下 4 个运行时资产：
 
-- `bakasu-custom.ko`（427352 B）：基于官方 `v1.0.0`（`5a0e8dd6`）源码级适配并重编的 LKM（`v1.0.0-549c15df@BakaSU`），加载参数 `allow_shell=1 borrowed_policy=1 borrowed_policy_addr=... borrowed_avc_addr=...`。
+- `bakasu-custom.ko`（429248 B）：基于官方 `v1.0.0`（`5a0e8dd6`）源码级适配并重编的 LKM（源码 commit `453234fc`，相对上游完整补丁归档于 `assets/bakasu/patches/xyao-bakasu-v1.0.0.patch`），加载参数 `allow_shell=1 borrowed_policy=1 borrowed_policy_addr=... borrowed_avc_addr=...`。
 - `libksud.so`（6007496 B）：从官方 v1.0.0 APK 解出，执行 `insmod` 与 `late-load --allow-shell --package-name com.resukisu.resukisu`。
 - `BakaSU.apk`：官方 Manager（`com.resukisu.resukisu`，versionCode `35341`，入口 `org.bakasu.bakasu.ui.MainActivity`），在流程前置阶段用普通 adb 装好。
 - `su`（2648 B）：以 UAPI 7 重编的 su shim，经本 boot 临时 overlay 暴露到 `/system/bin/su`，调用 `KSU_IOCTL_GRANT_ROOT` 后 `exec /system/bin/sh`。
@@ -75,7 +75,7 @@ adb shell "/system/bin/su -c id"
    - 签名窗口加载 KO：8 字节读改写将 `sig_enforce` 最低字节置 0，同时 fork guardian 子进程监听管道（父进程异常退出时兜底恢复为 1）；fork + exec `libksud.so insmod`，轮询 `/proc/modules` 直到 `kernelsu` 进入 `Live`，立刻恢复 `sig_enforce=1` 并回读验证，通知 guardian 退出。
    - late-load：以 root 运行 `libksud.so late-load --allow-shell --package-name com.resukisu.resukisu`，轮询 `/data/adb/ksud debug info` 返回 0，并等待后台 `late-load` daemon 退出（上限 15s）以避免末尾 `am force-stop` 与后续 Manager 启动竞态。
    - 临时 `su` overlay（默认）/ 受控路径 `su`（`XYAO_NO_SU_OVERLAY=1`）：
-     - 默认模式：在 `/mnt/xyao-su-overlay/{upper,work,merged}` 复制 `/system/bin` 属主与权限、放入 `upper/su`（`0:0 0755`），并用 `setxattr` 把 `upper` 目录与 `upper/su` 均标为 `u:object_r:system_file:s0`（避免 `netd` 等 Enforcing 进程访问 `/system/bin` 撞到 `tmpfs` 标签，以及普通 App 执行 `su` 撞到 `appdomain_tmpfs`）；挂载 overlay 到 `merged`，用 `uid=2000` 子进程试跑 `merged/sh -c id` 验证普通 shell 可遍历性，再 `mount --bind merged /system/bin`。
+     - 默认模式：在 `/mnt/xyao-su-overlay/{upper,work,merged}` 复制 `/system/bin` 属主与权限、放入 `upper/su`（`0:0 0755`），并用 `setxattr` 把 `upper` 目录与 `upper/su` 均标为 `u:object_r:system_file:s0`（避免 `netd` 等 Enforcing 进程访问 `/system/bin` 撞到 `tmpfs` 标签，以及普通 App 执行 `su` 撞到 `appdomain_tmpfs`）；挂载 overlay 到 `merged`，用 `uid=2000` 子进程试跑 `merged/sh -c id` 验证普通 shell 可遍历性，再 `mount --bind merged /system/bin`，随后按内核 `mount_list` LIFO 顺序依次调用 `ksud kernel umount add /mnt/xyao-su-overlay/merged --flags=2`、`ksud kernel umount add /system/bin --flags=2` 与 `ksud kernel notify-module-mounted`，由内核 `kernel_umount` 在未授权 App 启动时自动卸除这两处挂载。
      - 无全局 overlay 模式（`-NoSuOverlay` / `XYAO_NO_SU_OVERLAY=1`）：完全跳过 `/mnt/xyao-su-overlay` 与 `/system/bin` bind 挂载，仅将 `su` shim 部署至 `/data/local/tmp/xyao-su`（`0:2000 0750`），供 `root` 与 `adb shell` 调用，普通 App 同时受 SELinux（`shell_data_file`）与 Unix DAC 隔离而不可见；如需在设备端脱离电脑按需临时开关全局 `/system/bin/su`，可运行 `python scripts/build-su-toggle-module.py` 生成标准 KernelSU 模块 `bin/xyao-su-toggle.zip` 并刷入管理器，在模块卡片点击「操作（Action）」一键挂载/懒卸载。
 3. **收尾与常驻**：默认执行 `Prim2::cleanup_leak()`（无需 `XYAO_KEEP_LEAK=1`），`exec --verify` 完成权限自检后拉起 `@xyao-rootshell` daemon。
 
@@ -174,9 +174,10 @@ hkip_check_gid_root+0xc4/0xdc
 
 ### 3.2 源码级适配（v1.0.0）与原二进制补丁演进
 
-当前 v1.0.0（`v1.0.0-549c15df@BakaSU`，显式固定 `KSU_VERSION=35341`）已从早期 ALN v7 的二进制指令补丁升级为基于官方 `v1.0.0`（`5a0e8dd6`）的源码级适配（共 17 个内核文件）：
+当前 v1.0.0（源码 commit `453234fc`，显式固定 `KSU_VERSION=35341`，相对上游 `5a0e8dd6` 完整补丁见 `assets/bakasu/patches/xyao-bakasu-v1.0.0.patch`）已从早期 ALN v7 的二进制指令补丁升级为基于官方 `v1.0.0`（`5a0e8dd6`）的源码级适配（共 18 个内核文件）：
 
 - **借用策略与 `sys_enter` 路径**：保留 `borrowed_policy*` 预检、跳过 policydb 复制与 syscall 表修改；借用模式仅注册 `sys_enter` tracepoint，在 `__NR_setresuid` 分支为授权 App 开启 reboot seccomp 缓存、为 Manager 安装 FD 并调用 `ksu_mark_manager(ruid)`，在 `__NR_reboot` 分支走 reboot magic。
+- **`kernel_umount` 接回与 HKIP 安全切凭据**：借用模式单独注册 `ksu_kernel_umount_init()`；`sys_enter(__NR_setresuid)` 对非授权普通 App / `WEBVIEW_ZYGOTE_UID` / `is_isolated_process` 通过 `kzalloc(GFP_ATOMIC)` + `task_work_add(..., TWA_RESUME)` 延迟到返回用户态前的可睡眠上下文卸载（避免原子上下文睡眠）；`ksu_handle_umount()` 在借用模式以 `prepare_creds()` ×2 + `setup_selinux(ksu_active_context(), root_cred)` + `commit_creds(root_cred)` → `try_umount` → `commit_creds(restore_cred)` 替代 `override_creds(ksu_cred)`，经合法 HVC 对称更新华为 HKIP 位图，避免 `kern_path`/`path_umount` 触达 `hkip_check_uid_root`/`hkip_check_gid_root` 触发 panic。
 - **HKIP 防护**：`pkg_observer.c` 在借用模式收到 `packages.list` 后记录检测日志直接返回，不再排 `task_work` 或执行 `track_throne`；`dynamic_manager.c` 拒绝非 GET 写操作；`selinux_hide.c` 拒绝启用。
 - **SELinux 域映射**：`app_profile.c` 的 `escape_with_root_profile()` 在借用模式将默认域 `u:r:ksu:s0` 映射为活动上下文 `u:r:shell:s0`，消除 `transive domain failed (-22)`；`is_task_ksu_domain()` 额外要求 `euid=0`。
 - **构建对齐**：基于华为 5.10.43 参考树 + XYAO 配置（Clang 15.0.7，开启 `CONFIG_STACKPROTECTOR_PER_TASK=y`，`KCFLAGS` 恢复三个调度配置），实测 `task_struct`（`pid=0x7e0`、`cred=0x9c0`、`comm=0x9d0`）与 `selinux_state`（`avc=96`、`policy=104`）偏移一致。
@@ -189,6 +190,10 @@ hkip_check_gid_root+0xc4/0xdc
 - **SELinux 白名单域收敛与 Zygisk/LSPosed 回归（2026-12-28）**：
   - 借用策略模式无法给原厂 `policydb` 打模块 `sepolicy.rule` 补丁：早期仅放行 `shell`（`1386`）时，Zygisk Next 1.5.3 注入 PID 1 `init` 报 `remote recv fd failed` 并自动写入 `disable` 禁用；对照模块 `sepolicy.rule` 后，白名单收敛为 5 个最小必需系统域：`shell`（`1386`，BakaSU 守护进程与 `su` 提权域）、`init`（`821`，Zygisk Next 注入 PID 1 必需）、`zygote`（`1459`）与 `system_server`（`1399`，Zygisk Next / LSPosed 注入依赖）、`installd`（`826`，LSPosed `dex2oat` 依赖），共占 2 个 `ebitmap_node`，所有普通 App 域（`untrusted_app*` 等）与 `netd`（`869`）保持原厂 Enforcing。
   - 实机复测（boot `51fd1dd6…`，二进制 `8014c9c1…`）：`root-mgr.ps1` + soft-reboot 一次通过；`/system/bin`、`upper`、`merged`、`/system/bin/su` 均标为 `u:object_r:system_file:s0`；`zn-daemon`、`zn-nsdaemon-zygote*`、`zn-companion64`、`zn-zygisk-companion64`、`lspd` 全部正常在线且无 `disable`/`.abort_msg`；`untrusted_app`（UID 10242）与 Termux `untrusted_app_27`（UID 10290）对 `/proc/modules`、`/proc/kallsyms`、`/proc/net/unix`、`/sys/fs/selinux/policy` 全部返回 `EACCES`，未授权 UID 调用 `/system/bin/su` 返回 `KernelSU GRANT_ROOT rejected`（exit 126），已授权 Termux UID 成功提权。
+- **`kernel_umount` 接回实机回归（2026-12-28，boot `aad7d221…`）**：
+  - `bakasu-custom.ko`（`429248 B`，`64f1ffd0…`）加载 Live 并完成 `ksud soft-reboot`，解锁后 `verify-root-mgr.ps1` **18/18 PASS**（Manager `PID 16079` 持有 `anon_inode:[ksu_driver]` FD）；
+  - `ksud feature list` 显示 `kernel_umount = ENABLED (1)`，`ksud kernel umount list` 包含 `/system/bin` 与 `/mnt/xyao-su-overlay/merged`（`flags=2`），Zygisk Next / LSPosed 全量在线；
+  - 抽检 4 个未授权 App 进程 `/proc/<pid>/mountinfo` 含 `xyao-su-overlay` 均为 0、`/proc/<pid>/root/system/bin/su` 不存在且保持原厂 Enforcing；`init` 挂载视图与普通 shell `/system/bin/su -c id` 正常；`dmesg` 累计 22+ 次 `handle umount`（覆盖 `main` 与 `usap64`），零 HKIP panic、零 atomic sleep、零 `umount failed`。
 - **历史基线（旧 ALN v7 二进制补丁，2026-12-20，boot `dbbe96ae…`）**：18 项 PASS，uptime 354s 重装 APK 两次触发 `packages.list detected: 128` 无 HKIP panic。
 
 ### 3.4 已知风险与未验证项

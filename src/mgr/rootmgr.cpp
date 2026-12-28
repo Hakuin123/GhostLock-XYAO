@@ -56,7 +56,7 @@ bool no_su_overlay_enabled() {
 // XYAO 104.2.0.251 的链接地址（symbols.kallsyms）。运行时还需加 slide 与 SHIFT_ALL。
 constexpr unsigned long LINK_SIG_ENFORCE_XYAO = 0xffffffc01333f0e8UL;
 constexpr unsigned long long LIBKSUD_SIZE = 6007496ULL;
-constexpr unsigned long long KO_SIZE = 427352ULL;
+constexpr unsigned long long KO_SIZE = 429248ULL;
 constexpr unsigned long long SU_SIZE = 2648ULL;
 
 void ml(const char *fmt, ...) {
@@ -582,6 +582,27 @@ bool setup_su_overlay() {
         ml("bind 后 /system/bin/su 不可见或大小不对");
         return false;
     }
+    // 向内核 kernel_umount 登记临时挂载点并打开 module_mounted 门控：
+    // 内核侧使用 list_add（LIFO），因此先加 merged 再加 /system/bin，卸载时先卸 /system/bin 再卸 merged。
+    auto run_ksud = [](const char *a1, const char *a2, const char *a3, const char *a4, const char *a5) {
+        fflush(stdout);
+        pid_t p = fork();
+        if (p == 0) {
+            Prim2::getInstance().close_leak_fds();
+            execl(P_KSUD_DEBUG, "ksud", a1, a2, a3, a4, a5, (char *)nullptr);
+            _exit(127);
+        }
+        int st = 0;
+        bool ok = (p > 0) && wait_timeout(p, &st, 10000);
+        if (!ok) { if (p > 0) { kill(p, SIGKILL); waitpid(p, &st, 0); } return false; }
+        return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    };
+    if (!run_ksud("kernel", "umount", "add", merged, "--flags=2"))
+        ml("警告：登记 umount 路径 %s 失败", merged);
+    if (!run_ksud("kernel", "umount", "add", "/system/bin", "--flags=2"))
+        ml("警告：登记 umount 路径 /system/bin 失败");
+    if (!run_ksud("kernel", "notify-module-mounted", nullptr, nullptr, nullptr))
+        ml("警告：触发 kernel notify-module-mounted 失败");
     ml("su overlay active: /system/bin/su -> BakaSU shim (this boot only)");
     return true;
 }
