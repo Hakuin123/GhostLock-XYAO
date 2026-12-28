@@ -85,7 +85,7 @@ if ($pkgPathOk) { $pkgBase = $Matches[1]; $pkgHash = (Sh ("sha256sum " + $pkgBas
 Result 'Manager base.apk 路径/哈希有效' ($pkgPathOk -and ($pkgHash -match ('^' + $apkSha))) (($pkgHash -split '\s+')[0])
 
 if ($SkipManagerCheck) {
-    Write-Host '[*] -SkipManagerCheck：跳过 Manager 运行与 [ksu_driver] FD 检查（解锁后可重跑 verify-root-mgr.ps1）'
+    Write-Host '[*] -SkipManagerCheck：跳过 Manager 运行与 [ksu_driver] FD 检查（解锁后可重新运行 verify-root-mgr.ps1）'
 } else {
 # Manager 的 [ksu_driver] FD：zygote FD 注入只在启动路径生效，overlay 后已重启 Manager。
 $mgrPid = ''

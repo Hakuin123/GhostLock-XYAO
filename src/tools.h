@@ -2,6 +2,10 @@
 #include <iostream>
 #include <utility>
 #include <vector>
+
+// 控制逐笔原语读写与底层 trace 输出，默认关闭以保持主流程日志简洁并减少非必要 I/O。
+bool poc_verbose();
+
 //仿python并自动加前缀
 class Print {
 public:
@@ -10,6 +14,28 @@ public:
     template <class... Args>
     void operator()(const Args&... args) const {
         std::cout << "[" << m_name << "] ";
+        ((std::cout << args), ...);
+        std::cout << std::endl;
+    }
+
+    template <class... Args>
+    void warn(const Args&... args) const {
+        std::cout << "[" << m_name << "][警告] ";
+        ((std::cout << args), ...);
+        std::cout << std::endl;
+    }
+
+    template <class... Args>
+    void err(const Args&... args) const {
+        std::cout << "[" << m_name << "][错误] ";
+        ((std::cout << args), ...);
+        std::cout << std::endl;
+    }
+
+    template <class... Args>
+    void dbg(const Args&... args) const {
+        if (!poc_verbose()) return;
+        std::cout << "[" << m_name << "][DBG] ";
         ((std::cout << args), ...);
         std::cout << std::endl;
     }

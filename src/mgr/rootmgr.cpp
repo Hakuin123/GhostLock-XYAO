@@ -279,7 +279,7 @@ bool load_module(unsigned long borrowed_policy, unsigned long borrowed_avc) {
         int gs = 0; waitpid(g, &gs, 0);
         return false;
     }
-    ml("module signature window opened (sig_enforce=0)");
+    ml("已开启模块加载窗口 (sig_enforce: 1 -> 0)");
 
     char policy_arg[64], avc_arg[64];
     snprintf(policy_arg, sizeof(policy_arg), "borrowed_policy_addr=0x%lx", borrowed_policy);
@@ -327,7 +327,7 @@ bool load_module(unsigned long borrowed_policy, unsigned long borrowed_avc) {
         ml("恢复后 sig_enforce 回读=%u", (unsigned)after);
         return false;
     }
-    ml("module-signature enforcement restored (sig_enforce=1)");
+    ml("已恢复内核模块签名校验 (sig_enforce: 0 -> 1)");
     char r = 'R';
     (void)!write(guard[1], &r, 1);
     close(guard[1]);
@@ -352,7 +352,7 @@ bool load_module(unsigned long borrowed_policy, unsigned long borrowed_avc) {
         ml("insmod 退出异常 status=0x%x", lst);
         return false;
     }
-    ml("BakaSU LKM loaded: kernelsu Live");
+    ml("BakaSU 内核模块加载成功 (kernelsu=Live)");
     return true;
 }
 
@@ -453,10 +453,10 @@ bool late_load_stage() {
         ml("late-load 失败 status=0x%x (see %s)", st, g_late_log.c_str());
         return false;
     }
-    ml("libksud late-load returned 0; waiting for ksud ready");
+    ml("libksud late-load 返回 0，正在等待 ksud 守护就绪...");
     for (int i = 0; i < 30; i++) {
         if (access(P_KSUD_DEBUG, X_OK) == 0 && debug_info_probe()) {
-            ml("ksud debug info OK (late-load ready)");
+            ml("ksud debug info 自检通过 (late-load ready)");
             wait_late_load_daemon_exit(15000);
             return true;
         }
@@ -603,7 +603,7 @@ bool setup_su_overlay() {
         ml("警告：登记 umount 路径 /system/bin 失败");
     if (!run_ksud("kernel", "notify-module-mounted", nullptr, nullptr, nullptr))
         ml("警告：触发 kernel notify-module-mounted 失败");
-    ml("su overlay active: /system/bin/su -> BakaSU shim (this boot only)");
+    ml("su overlay 已挂载: /system/bin/su -> BakaSU shim (仅本次 boot 有效)");
     return true;
 }
 
@@ -631,7 +631,7 @@ bool setup_private_su() {
         unlink(P_PRIVATE_SU);
         return false;
     }
-    ml("su overlay skipped (XYAO_NO_SU_OVERLAY=1); private su active: %s (0:2000 0750)", P_PRIVATE_SU);
+    ml("已跳过全局 overlay (XYAO_NO_SU_OVERLAY=1)，私有 su 就绪: %s (0:2000 0750)", P_PRIVATE_SU);
     return true;
 }
 
@@ -651,7 +651,7 @@ int xyao_root_mgr_setup() {
         printf("XYAO_ROOT_MGR: FAIL (read sig_enforce)\n");
         return 1;
     }
-    ml("sig_enforce addr=0x%lx value=%u", sig_enforce_addr(), (unsigned)sig0);
+    ml("校验 sig_enforce: addr=0x%lx, 当前值=%u", sig_enforce_addr(), (unsigned)sig0);
     if (!preflight(sig0)) { printf("XYAO_ROOT_MGR: FAIL (preflight)\n"); return 1; }
 
     std::vector<unsigned long> d;
@@ -664,11 +664,11 @@ int xyao_root_mgr_setup() {
     unsigned long policy = d[0];
     unsigned long expected_policy = LINK_INIT_THREAD_UNION + 0x100 + slide;
     if (policy != expected_policy || !is_kptr(avc)) {
-        ml("borrowed pointers mismatch: policy=0x%lx expected=0x%lx avc=0x%lx", policy, expected_policy, avc);
+        ml("借用策略指针校验失败: policy=0x%lx (期望=0x%lx), avc=0x%lx", policy, expected_policy, avc);
         printf("XYAO_ROOT_MGR: FAIL (borrowed pointers)\n");
         return 1;
     }
-    ml("borrowed policy=0x%lx avc=0x%lx", policy, avc);
+    ml("借用内存策略指针: policy=0x%lx, avc=0x%lx", policy, avc);
     if (!load_module(policy, avc)) { printf("XYAO_ROOT_MGR: FAIL (module load)\n"); return 1; }
     if (!late_load_stage()) { printf("XYAO_ROOT_MGR: FAIL (late-load)\n"); return 1; }
     if (no_su_overlay_enabled()) {

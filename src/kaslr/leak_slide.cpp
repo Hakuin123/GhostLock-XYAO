@@ -11,7 +11,7 @@
 #include "leak.h"
 #include "../const.h"
 using std::cout;
-static Print print("slide");
+static Print print("KASLR");
 
 void leak_slide() {
     //建事件
@@ -20,7 +20,7 @@ void leak_slide() {
     auto sz = sysconf(_SC_PAGESIZE) * 33; // 1 头页 + 32 数据页（内核要 >= 1+2^n）
     auto b = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (b == MAP_FAILED) {
-        print("创建perf内存映射失败: ", strerror(errno));
+        print.err("创建 perf 环形缓冲区内存映射失败: ", strerror(errno));
         exit(1);
     }
     //开始收集
@@ -35,22 +35,24 @@ void leak_slide() {
     auto dh = h->data_head;
     __sync_synchronize();//data_head头文件说读完data_head必须加内存屏障
     if (dh == 0) {
-        print("内核没有往缓冲区写数据");
+        print.err("perf 采样缓冲区为空（内核未写入任何采样事件）");
         exit(1);
     }
     int ds = (int)h->data_size;
-    // print("data_size=",ds);
     char *d = (char*)b + h->data_offset;//数据区起点
     //提取样本中的内核指针
     int ccerr = 0, nokptr = 0, usamp = 0;
     parse_samples(d, ds, nokptr, usamp, ccerr);
     munmap(b, sz);
     close(fd);
-    print("内核样本=",kaddr.size()," callchain计数异常=",ccerr," 内核样本内非内核指针=",nokptr," 用户样本=",usamp);
+    print("perf 采样统计: 内核地址样本=", kaddr.size(),
+          " | 用户态样本=", usamp,
+          " | 非内核指针=", nokptr,
+          " | 调用链异常=", ccerr);
     if (kaddr.empty()) {
-        print("kaddr为空, 没采到内核地址");
+        print.err("未采集到任何有效内核指针（kaddr 为空）");
         exit(1);
     }
-    //分析样本，计算silde
+    //分析样本，计算slide
     slide_from_samples(print);
 }

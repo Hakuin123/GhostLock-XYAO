@@ -45,7 +45,7 @@ extern "C" void l11_body(void*, void*, void *ucp) {
     //注意信号handler只能用自定义输出函数
     sigframe = (unsigned long)ucp - FRAME_OFF;
     if (check_mode) return;
-    pstr("[trace] H body enter\n");
+    if (poc_verbose()) pstr("[原语1][DBG] H body enter\n");
     //铺伪waiter
     unsigned long *v = find_vregs((char*)ucp);
     std::fill_n(v, 512 / 8, 0xBAB1D011BAB1D011);//其余字节填魔数
@@ -87,7 +87,7 @@ extern "C" void l11_body(void*, void*, void *ucp) {
         pstr("[handler] 低页 MAP_FIXED 失败 "); pstr(strerror(errno));
         _exit(1);
     }
-    pstr("[trace] H fill done set w_done\n");
+    if (poc_verbose()) pstr("[原语1][DBG] H fill done set w_done\n");
     w_done = true;
     //这之后不能打印
 }

@@ -7,12 +7,12 @@
 
 ## 1. 为什么选 BakaSU late-load
 
-| 方案 | 结论 | 理由 |
-|---|---|---|
-| KernelSU 原版 | 不选 | 面向 GKI，无 XYAO 5.10.43 现成 LKM；目标内核启用 `CONFIG_MODULE_SIG_FORCE=y`、Full LTO/CFI 与 HKIP，无实机先例。 |
-| KernelSU-Next | 不选 | 同样依赖匹配的内核模块，无 XYAO/HarmonyOS 4.2 可用产物。 |
+| 方案                 | 结论     | 理由                                                                                                                                                                                                                                                          |
+| -------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| KernelSU 原版        | 不选     | 面向 GKI，无 XYAO 5.10.43 现成 LKM；目标内核启用 `CONFIG_MODULE_SIG_FORCE=y`、Full LTO/CFI 与 HKIP，无实机先例。                                                                                                                                              |
+| KernelSU-Next        | 不选     | 同样依赖匹配的内核模块，无 XYAO/HarmonyOS 4.2 可用产物。                                                                                                                                                                                                      |
 | **BakaSU late-load** | **选用** | 同 SoC（Kirin 9000S）的 ALN v7 已有跑通链路：LKM + `libksud.so` + Manager APK + `su` shim；借用 exploit 的内存策略副本（仅白名单域 permissive，默认 `shell`/`init`/`zygote`/`system_server`/`installd`），不复制 policydb、不改 syscall table、不写系统分区。 |
-| 自研用户态 su daemon | 备选 | 不加载 ko、风险最低，但缺少成熟的 Manager 与授权模型。 |
+| 自研用户态 su daemon | 备选     | 不加载 ko、风险最低，但缺少成熟的 Manager 与授权模型。                                                                                                                                                                                                        |
 
 ### 运行时资产与静态核对
 
@@ -24,6 +24,7 @@
 - `su`（2648 B）：以 UAPI 7 重编的 su shim，经本 boot 临时 overlay 暴露到 `/system/bin/su`，调用 `KSU_IOCTL_GRANT_ROOT` 后 `exec /system/bin/sh`。
 
 静态核对（`python scripts/verify_assets.py`）：
+
 - KO `vermagic` 为 `5.10.43 SMP preempt mod_unload modversions aarch64`，含 `borrowed_policy` 三个模块参数，`__versions` 大小为 0。
 - 231 个未定义导入符号在 XYAO `symbols.kallsyms` 中全部命中（缺失 0）；其中 61 个不在标准 ksymtab，走 `libksud.so` 运行时重定位路径。
 - 关键内核符号：`sig_enforce = 0xffffffc01333f0e8`、`selinux_state = 0xffffffc013731c68`、`init_thread_union = 0xffffffc012f64000`。
@@ -59,7 +60,7 @@ adb shell "/system/bin/su -c id"
 3. 推送与缓存：按 MD5 将二进制与 4 个资产增量推送到跨 boot 缓存 `/data/local/tmp/xyao-asset-cache`，再在设备内复制到本次 boot 专属目录 `/data/local/tmp/xyao-mgr-<boot_id前8位>`。
 4. 预装 Manager：用普通 shell 权限检查 `pm path`、`versionCode=35341` 与已安装 `base.apk` 校验值；不满足时用 `adb install -r` 重装并复核（规避曾出现过的 PM 记录在但 `/data/app` 缺失的失效安装）。对 MainActivity 可解析性只查一次，锁屏下解析失败仅告警不阻塞；触发前 `am force-stop` Manager。
 5. 运行 `LEAK_ONLY=1` 获取 KASLR slide，写入 `logs/root-mgr-last-boot.txt`，触发一次 `XYAO_ROOT_MGR=1 XYAO_MGR_DIR=... SLIDE=0x...`。
-6. 看到 `XYAO_ROOT_MGR: READY` 后重启 Manager，轮询进程 pid 与 `[ksu_driver]` FD 就绪（上限 30s），随后调用 `scripts/verify-root-mgr.ps1 -WaitSeconds 0`；锁屏下若 `am start` 失败则自动加 `-SkipManagerCheck` 先验收核心 `su`，解锁后手动启动 Manager 再重跑复核即可。
+6. 看到 `XYAO_ROOT_MGR: READY` 后重启 Manager，轮询进程 pid 与 `[ksu_driver]` FD 就绪（上限 30s），随后调用 `scripts/verify-root-mgr.ps1 -WaitSeconds 0`；锁屏下若 `am start` 失败则自动加 `-SkipManagerCheck` 先验收核心 `su`，解锁后手动启动 Manager 再重新运行复核即可。
 
 日志位置：宿主机 `logs/root-mgr-<时间>.log`、同 boot 门禁 `logs/root-mgr-last-boot.txt`、设备端 `$XYAO_MGR_DIR/late-load.log`。
 
@@ -167,6 +168,7 @@ hkip_check_gid_root+0xc4/0xdc
 （同份 pstore 中另有 13 条 `KernelSU: transive domain failed.`，属 SELinux 域切换失败，与此次 HKIP panic 无关。排查同类重启可用 `adb exec-out cat /sys/fs/pstore/console-ramoops-0` 搜索 `GID root escalation` / `hkip_check_gid_root`。）
 
 **根因链（源码与反汇编互相印证）**：
+
 1. BakaSU 的 `pkg_observer` 监听 `/data/system`，在 `packages.list` 被改写时调用 `ksu_defer_track_throne()`，将 `ksu_track_throne_tw_func` 作为**当前进程**（`PackageManager`）的 `task_work` 延迟执行（失败时还会内联回退到同步 `track_throne`）。
 2. `do_track_throne()` 先 `override_creds(ksu_cred)`（uid/gid 全 0）再 `filp_open("/data/system/packages.list")`；但 `override_creds` **不经过 `commit_creds`**。
 3. XYAO 内核仅在 `commit_creds`（1 处调用点）经 `hkip_update_xid_root` 维护每 PID 的 HKIP root 位图（`hkip_gid_root_bits[pid>>3]`）。`PackageManager` 线程不在位图中，`inode_permission` 遇到 `i_gid==0` 调用 `hkip_check_gid_root`（校验 PAC pid-state 与位图后）判定为提权并触发 `brk #0x800` panic。

@@ -33,17 +33,16 @@ void Prim::check_addr(int layout) {
     //       真机 HHEE 在场时被 mark_wr_data_wr() 设成 RO+ROWM，只能经 wr_*() 的 HVC 写。
     // 注意：线性映射里也包含内核镜像物理页的别名（text/rodata 只读、init 已释放），
     // 用户态无法区分，所以第 2 条只是粗筛，不能当成“一定可写”的保证。
-    Print print("check_addr");
+    Print print("地址校验");
     if (!getenv("SKIP_ADDR_GUARD")) {
         if (layout >= waiter_layout.size()) {
-            print("不存在 ",layout," 号waiter布局");
+            print.err("无效的 waiter 布局编号: layout=", layout);
             exit(1);
         }
         if (SLOT > LINK_SLOT_MAX) {
-            print("当前配置SLOT最大=",LINK_SLOT_MAX);
+            print.err("SLOT 槽位超限: SLOT=", SLOT, " > 上限 ", LINK_SLOT_MAX);
             exit(1);
         }
-        cout << hex;
         const unsigned long data_start = LINK_DATA_START + slide, data_end = LINK_DATA_END + slide;
         auto in = [](unsigned long a, unsigned long n, unsigned long lo, unsigned long hi) {
             return a >= lo && a + n <= hi;
@@ -53,24 +52,24 @@ void Prim::check_addr(int layout) {
                    in(a, n, LINK_LINEAR_START, LINK_LINEAR_END);
         };
         if (!writable(VICTIM, 8)) {
-            print("VICTIM=",VICTIM," 不在可写的内核数据段/线性映射内");
-            print("data_start = ", data_start," data_end = ", data_end);
+            print.err("VICTIM=", ultohex(VICTIM, true), " 超出可写内核数据段/线性映射范围 [",
+                      ultohex(data_start, true), ", ", ultohex(data_end, true), ")");
             exit(1);
         }
         if (layout != 2) { // 2号布局PAYLOAD 固定为 0
             if ((PAYLOAD & 3ULL) != 0) {
                 // parent_color要求低2位为颜色，所以无需8字节对齐
-                print("PAYLOAD=",PAYLOAD," 未 4 字节对齐：");
+                print.err("PAYLOAD=", ultohex(PAYLOAD, true), " 未满足 4 字节对齐要求");
                 exit(1);
             }
             // 0号布局寄生写 [PAYLOAD, PAYLOAD+8)；1号布局写 [PAYLOAD+8, PAYLOAD+16)
             unsigned long n = (layout == 1) ? 16 : 8;
             if (!writable(PAYLOAD, n)) {
-                print("PAYLOAD=",PAYLOAD," 不在可写的内核数据段/线性映射内");
+                print.err("PAYLOAD=", ultohex(PAYLOAD, true), " 超出可写内核数据段/线性映射范围 [",
+                          ultohex(data_start, true), ", ", ultohex(data_end, true), ")");
                 exit(1);
             }
         }
-        cout << dec;
     }
 }
 

@@ -23,7 +23,8 @@ int open_strategy(Print &print) {
     a.sample_max_stack = 8;//最大只采8层调用链
     int fd = (int)syscall(SYS_perf_event_open, &a, 0, -1, -1, 0);
     if (fd < 0) {
-        print("perf事件PERF_COUNT_HW_CPU_CYCLES无法建立: ",strerror(errno));
+        print.err("perf 事件 (PERF_COUNT_HW_CPU_CYCLES) 创建失败: ", strerror(errno),
+                  " (提示: 仅 adb shell/root 权限下可能允许 perf 采样)");
         exit(1);
     }
     return fd;

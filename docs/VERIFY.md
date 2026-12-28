@@ -11,7 +11,7 @@
 
 1. `assets/boot251/` 4 个文件（boot.img/Image.raw/vmlinux.elf/symbols.kallsyms）的 SHA256 是否等于脚本里的期望值（全部 OK）。
 2. boot.img header：magic `ANDROID!`，page_size 0x800，header_version 2，kernel_size 26027201。
-3. `symbols.kallsyms` 220291 条 / 220114 个不同名字（脚本输出：`symbol lines: 220291 unique names: 220114`）；关键符号地址（_text/_etext/init_task/init_cred/
+3. `symbols.kallsyms` 220291 条 / 220114 个不同名字（脚本输出：`symbol lines: 220291 unique names: 220114`）；关键符号地址（\_text/\_etext/init_task/init_cred/
    rt_mutex_adjust_prio_chain/rt_mutex_adjust_pi/init_thread_union/selinux_state）与 §4.4 表一致；
    还断言 18 段差异恰好属于三类：日期 26B + GNU build-id 20B + 3×cpio mtime 7B。
 4. 与 104.2.0.248 的 `Image.raw` 比：`diff_ranges=18 diff_bytes=67 first=0x2bdb569`
@@ -86,7 +86,6 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
 ### C4. 实机验证（PoC #1 ✅ / PoC #2 ✅）
 
 - **PoC #1**：8/8 → `uid=0`、`CapPrm/CapEff/CapBnd = 000001ffffffffff`、proof file uid=0 gid=0 mode=0600 size=28 → PASS。
-  
 - **PoC #2**：`poc-shell.ps1` → PASS → `[persist] daemon pid 5757` → `--client -c 'id'` → `uid=0(root) ... context=u:r:shell:s0`；
   `ps` 见 `5757 root xyao-poc-shell`。sh -i 的 `can't find tty fd` 警告无害。
 
@@ -111,10 +110,10 @@ POC 第 8 步默认调用 `Prim2::cleanup_leak()`（`XYAO_KEEP_LEAK=1` / 脚本 
 - 分核 + 窗口静默的 9/10 vs 4/13（Fisher 双侧 p≈0.0097）为锁屏低负载下的探索性小样本统计，解锁/高负载尚未验证。
 - 只来自旧 HANDOFF / 现场叙述、工作区内没有可复算日志的：残留 sysctl 0666 的观察（C3 文字）、两次早期成功的 slide。
 - 「.251 未修 CVE」= 由「.251 == .248，且 .248 的 remove_waiter 反汇编是 current 版」推得（§3）。
- - `bakasu-custom.ko` 基于同 SoC 的 ALN v7 产物做 XYAO HKIP 适配：符号名/vermagic 对上不能证明 CFI/LTO 类型哈希、全部结构偏移与 XYAO 一致；「XYAO 实机已验证」必须以 `verify-root-mgr.ps1` 与 HKIP 回归结果为准。
- - 「libksud 对 61 个非 ksymtab 导入做运行时重定位」来自 ALN 文档，不是 XYAO 上直接观测；`borrowed_policy` 预检只看两个指针相等，来自适配补丁源码。
+- `bakasu-custom.ko` 已改为基于 BakaSU 官方 `v1.0.0`（`5a0e8dd6`）源码级适配（`assets/bakasu/patches/xyao-bakasu-v1.0.0.patch`），并在对齐 XYAO `104.2.0.251` 配置（`assets/bakasu/patches/xyao-104.2.0.251.config` + 华为调度宏）的 5.10.43 构建树上以 Clang 15.0.7 自编。符号名、`vermagic`、`__cfi_check` 与关键 `struct module` / `task_struct` 偏移虽已静态核对，仍不能穷尽与实机 BiSheng 内核的全部 CFI/LTO 类型哈希及剩余字段偏移；「XYAO 实机已验证」仍以 `verify-root-mgr.ps1` 与 HKIP / `kernel_umount` 实机回归结果为准。
+- 「libksud 对 61 个非 ksymtab 导入做运行时重定位」来自 BakaSU/ALN 机制说明（实机 `insmod` 进入 `Live` 间接印证）；`borrowed_policy` 预检只看两个指针相等，来自适配补丁源码。
 
-## E. 怎么重跑（最简）
+## E. 怎么重新运行
 
     重启设备（每个 boot 只能一次）
     pwsh -File .\scripts\poc-check.ps1
