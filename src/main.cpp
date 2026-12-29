@@ -19,6 +19,8 @@ using std::string, std::cout, std::endl;
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--client")) return xyao_client_main(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "--verify")) return xyao_verify_main();
+    // 禁用 stdout 缓冲，确保通过 adb shell 非交互管道执行时每条日志都能实时回显。
+    setvbuf(stdout, nullptr, _IONBF, 0);
     // XYAO POC 模式：把已验证的一整套运行参数设为默认（不覆盖用户已设的 env）
     const bool is_poc_mode = getenv("XYAO_POC_CHECK") || getenv("XYAO_POC_SHELL") || getenv("XYAO_ROOT_MGR");
     if (is_poc_mode) {

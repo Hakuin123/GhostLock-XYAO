@@ -64,9 +64,21 @@ while ($true) {
     if ($SkipSoftReboot) { $rmArgs += '-SkipSoftReboot' }
     if ($NoSuOverlay) { $rmArgs += '-NoSuOverlay' }
     if ($BinPath) { $rmArgs += @('-BinPath', $BinPath) }
-    $attemptOutput = (& pwsh @rmArgs 2>&1 | Tee-Object -FilePath $log | Out-String)
-    Write-Host $attemptOutput
+    $attemptLines = [System.Collections.Generic.List[string]]::new()
+    $sw = [System.IO.StreamWriter]::new($log, $false, [System.Text.UTF8Encoding]::new($false))
+    $sw.AutoFlush = $true
+    try {
+        & pwsh @rmArgs 2>&1 | ForEach-Object {
+            $line = "$_".TrimEnd()
+            $sw.WriteLine($line)
+            $attemptLines.Add($line)
+            Write-Host $line
+        }
+    } finally {
+        $sw.Dispose()
+    }
     $code = $LASTEXITCODE
+    $attemptOutput = $attemptLines -join "`n"
     Write-Host "[auto] attempt $attempt 结束 exit=$code  log=$log"
     if ($code -eq 0) {
         Write-Host "[auto] SUCCESS after $attempt attempt(s), boot=$boot"

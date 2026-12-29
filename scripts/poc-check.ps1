@@ -48,15 +48,31 @@ Write-Host "[*] 已获取 KASLR 偏移: slide=0x$slide"
 
 $ts  = Get-Date -Format 'yyyyMMdd-HHmmss'
 $log = Join-Path $logdir "poc-check-$ts.log"
-Write-Host "[*] 开始执行权限查验 PoC (日志将保存至 $log)..."
+Write-Host "[*] 开始执行权限查验 PoC (日志将实时保存至 $log)..."
 $kl = if ($KeepLeak) { 'XYAO_KEEP_LEAK=1 ' } else { '' }
 # 与设备端 src/tools.cpp:poc_verbose() 保持一致：优先 XYAO_VERBOSE，空/未设时回退 VERBOSE。
 $envVerboseVal = if ($env:XYAO_VERBOSE) { $env:XYAO_VERBOSE } else { $env:VERBOSE }
 $verbose = [bool]($TraceLog -or ($envVerboseVal -and $envVerboseVal -ne '0'))
 $vb = if ($verbose) { 'XYAO_VERBOSE=1 ' } else { '' }
-$out = (& adb @adbArgs shell "${kl}${vb}XYAO_POC_CHECK=1 SLIDE=0x$slide /data/local/tmp/$name" 2>&1 | Out-String)
-$out | Set-Content -Path $log -Encoding utf8
-$out -split '\r?\n' | Where-Object { $_.Trim() -ne '' -and ($verbose -or $_ -notmatch '\[DBG\]') } | ForEach-Object { $_.TrimEnd() }
+$lines = [System.Collections.Generic.List[string]]::new()
+$sw = [System.IO.StreamWriter]::new($log, $false, [System.Text.UTF8Encoding]::new($false))
+$sw.AutoFlush = $true
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    & adb @adbArgs shell "${kl}${vb}XYAO_POC_CHECK=1 SLIDE=0x$slide /data/local/tmp/$name" 2>&1 | ForEach-Object {
+        $line = "$_".TrimEnd()
+        $sw.WriteLine($line)
+        $lines.Add($line)
+        if ($line.Trim() -ne '' -and ($verbose -or $line -notmatch '\[DBG\]')) {
+            Write-Host $line
+        }
+    }
+} finally {
+    $ErrorActionPreference = $prevEAP
+    $sw.Dispose()
+}
+$out = $lines -join "`n"
 if ($out -match 'XYAO_POC_CHECK: PASS') { Write-Host "[+] PASS: 提权与权限查验通过 -- 完整日志: $log"; exit 0 }
 Write-Host "[-] FAIL: 未检测到 XYAO_POC_CHECK: PASS（设备通常会自动重启，待上线后再试；若持续卡死请强行重启）-- 完整日志: $log"
 exit 2

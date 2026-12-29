@@ -213,16 +213,27 @@ foreach ($m in [regex]::Matches($extra, '(?:^|\s)(XYAO_VERBOSE|VERBOSE)=([^\s]*)
 $effectiveVerbose = if ($extraXyaoVerbose) { $extraXyaoVerbose } else { $extraVerbose }
 $verbose = [bool]($effectiveVerbose -and $effectiveVerbose -ne '0')
 $cmd = $kl + $extra + $noOv + "XYAO_ROOT_MGR=1 XYAO_MGR_DIR=$mgrDir SLIDE=0x$slide /data/local/tmp/xyao-root-mgr"
-Write-Host "[*] 正在设备端运行提权与 BakaSU 加载（日志将保存至 $log）..."
-$out = (& adb @adbArgs shell $cmd 2>&1 | Out-String)
-$out | Set-Content -LiteralPath $log -Encoding utf8
-$out -split '\r?\n' | Where-Object {
-    $_.Trim() -ne '' -and (
-        $verbose -or ($_ -notmatch '\[DBG\]')
-    ) -and (
-        $_ -match 'XYAO-PROGRESS|XYAO_ROOT_MGR|XYAO_POC_CHECK|XYAO-W00 root|XYAO PoC|\[(启动|环境|地址|KASLR|原语1|进程定位|原语2|SELinux|凭据|收尾|通道清理|mgr|check|persist|错误|警告)\]'
-    )
-} | ForEach-Object { $_.TrimEnd() }
+Write-Host "[*] 正在设备端运行提权与 BakaSU 加载（日志将实时保存至 $log）..."
+$displayPattern = 'XYAO-PROGRESS|XYAO_ROOT_MGR|XYAO_POC_CHECK|XYAO-W00 root|XYAO PoC|\[(启动|环境|地址|KASLR|原语1|进程定位|原语2|SELinux|凭据|收尾|通道清理|mgr|check|persist|错误|警告)\]'
+$lines = [System.Collections.Generic.List[string]]::new()
+$sw = [System.IO.StreamWriter]::new($log, $false, [System.Text.UTF8Encoding]::new($false))
+$sw.AutoFlush = $true
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    & adb @adbArgs shell $cmd 2>&1 | ForEach-Object {
+        $line = "$_".TrimEnd()
+        $sw.WriteLine($line)
+        $lines.Add($line)
+        if ($line.Trim() -ne '' -and ($verbose -or $line -notmatch '\[DBG\]') -and ($line -match $displayPattern)) {
+            Write-Host $line
+        }
+    }
+} finally {
+    $ErrorActionPreference = $prevEAP
+    $sw.Dispose()
+}
+$out = $lines -join "`n"
 if ($out -notmatch 'XYAO_ROOT_MGR: READY') {
     Write-Host "[-] FAIL: 未检测到 XYAO_ROOT_MGR: READY（设备通常会自动重启，待上线后再试；若持续卡死请强行重启）-- 完整日志: $log"
     exit 2
